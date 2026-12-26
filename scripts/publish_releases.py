@@ -15,6 +15,7 @@ import argparse
 import json
 import os
 import sys
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -114,22 +115,52 @@ def upload_asset(upload_url: str, token: str, asset: Path, existing: set[str]) -
         return
     url = upload_url.split("{", 1)[0] + f"?name={urllib.parse.quote(asset.name)}"
     data = asset.read_bytes()
-    status, result = api_request(
-        "POST",
-        url,
-        token,
-        data,
-        content_type="application/zip",
-    )
-    if status not in (200, 201):
-        raise RuntimeError(f"上传 {asset.name} 失败（HTTP {status}）：{result}")
-    print(f"  asset 上传成功：{asset.name}（{asset.stat().st_size / 1024 / 1024:.1f} MB）")
+    headers = {
+        "Authorization": f"Bearer {token}",
+        "Accept": "application/vnd.github+json",
+        "X-GitHub-Api-Version": "2022-11-28",
+        "User-Agent": "SelectGo-Release-Publisher",
+        "Content-Type": "application/zip",
+    }
+    last_error = ""
+    for attempt in range(1, 7):
+        try:
+            import requests
+
+            resp = requests.post(url, headers=headers, data=data, timeout=(30, 420))
+            if resp.status_code in (200, 201):
+                print(f"  asset 上传成功：{asset.name}（{asset.stat().st_size / 1024 / 1024:.1f} MB）")
+                return
+            if resp.status_code == 422 and "already_exists" in resp.text:
+                print(f"  asset 已存在，跳过：{asset.name}")
+                return
+            last_error = f"HTTP {resp.status_code}: {resp.text[:300]}"
+        except Exception as exc:  # 网络抖动（连接被重置等）时重试
+            last_error = repr(exc)
+        print(f"  上传 {asset.name} 失败（第 {attempt} 次）：{last_error}")
+        if attempt < 6:
+            time.sleep(min(30, 4 * attempt))
+    raise RuntimeError(f"上传 {asset.name} 失败：{last_error}")
+
+
+def load_token() -> str:
+    """按优先级读取 Token：参数 > 环境变量 > ~/.selectgo/github_token（本地私有文件）。"""
+    token = (os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN") or "").strip()
+    if token:
+        return token
+    token_file = Path.home() / ".selectgo" / "github_token"
+    try:
+        if token_file.is_file():
+            return token_file.read_text(encoding="utf-8").strip()
+    except OSError:
+        pass
+    return ""
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="发布 SelectGo GitHub Releases")
     parser.add_argument("--repo", default=os.environ.get("SELECTGO_REPO", DEFAULT_REPO))
-    parser.add_argument("--token", default=os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN") or "")
+    parser.add_argument("--token", default="")
     parser.add_argument("--dry-run", action="store_true", help="只检查版本说明与资产文件，不访问网络")
     parser.add_argument("--push", action="store_true", help="先执行 git push 当前分支与 tag 到 origin")
     args = parser.parse_args()
@@ -144,8 +175,9 @@ def main() -> int:
             print(f"{version}: {'ok ' + asset.name if asset else '缺少资产'}")
         print("dry-run 完成，缺少资产：", missing or "无")
         return 0
-    if not args.token:
-        print("缺少 GitHub Token：请设置环境变量 GITHUB_TOKEN 或使用 --token。", file=sys.stderr)
+    token = (args.token or "").strip() or load_token()
+    if not token:
+        print("缺少 GitHub Token：请设置环境变量 GITHUB_TOKEN、使用 --token，或写入 ~/.selectgo/github_token。", file=sys.stderr)
         return 2
     if missing:
         print("以下版本缺少便携包 zip，无法上传资产：", ", ".join(missing), file=sys.stderr)
@@ -159,9 +191,9 @@ def main() -> int:
     for version, asset in plans:
         assert asset is not None
         print(f"发布 {version}：{asset.name}")
-        release = ensure_release(args.repo, args.token, version)
+        release = ensure_release(args.repo, token, version)
         existing = {item.get("name", "") for item in release.get("assets", [])}
-        upload_asset(release["upload_url"], args.token, asset, existing)
+        upload_asset(release["upload_url"], token, asset, existing)
     print("全部 Release 处理完成。")
     return 0
 
