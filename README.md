@@ -269,7 +269,17 @@ python scripts/build.py
 产物：
 
 - `dist/SelectGo/SelectGo.exe`（目录版，约 103 MB；若 `dist/SelectGo` 正被运行中的旧版本占用，构建脚本不会结束该进程，而是把新版输出到 `dist/SelectGo-<版本号>/` 并在日志中提示）
-- `dist/SelectGo-v2.0.0-win64-portable.zip`（约 41.5 MB；ZIP 内根目录固定为 `SelectGo/`）
+- `dist/SelectGo-v2.0.0-win64-portable.zip`（约 41.6 MB；ZIP 内根目录固定为 `SelectGo/`）
+
+发布 GitHub Releases（v1.0.0–v1.8.0 历史归档包 + 最新 v2.0.0，需要带 `repo` 权限的 GitHub Token）：
+
+```text
+python scripts/publish_releases.py --dry-run
+set GITHUB_TOKEN=github_pat_xxx
+python scripts/publish_releases.py
+```
+
+Release 说明位于 `docs/releases/vX.Y.Z.md`；历史版本便携包暂存于 `build/release-assets/`，`dist/` 仅保留最新 `v2.0.0`。
 
 ---
 
