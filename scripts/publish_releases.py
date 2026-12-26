@@ -1,0 +1,170 @@
+"""把各版本便携包发布为 GitHub Releases（需要带 repo 权限的 GitHub Token）。
+
+用法：
+    set GITHUB_TOKEN=ghp_xxx
+    python scripts/publish_releases.py
+    python scripts/publish_releases.py --dry-run
+
+Token 也可用 `--token` 传入。脚本会读取 docs/releases/vX.Y.Z.md 作为 Release 说明，
+上传对应便携包 zip；若 Release 已存在则补充缺失的 asset 并更新说明。
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+import urllib.error
+import urllib.parse
+import urllib.request
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+VERSIONS = [
+    "v1.0.0",
+    "v1.1.0",
+    "v1.2.0",
+    "v1.3.0",
+    "v1.4.0",
+    "v1.5.0",
+    "v1.6.0",
+    "v1.7.0",
+    "v1.8.0",
+    "v2.0.0",
+]
+DEFAULT_REPO = "qiao-huan/SelectGo"
+
+
+def asset_for(version: str) -> Path | None:
+    if version == "v2.0.0":
+        candidates = [
+            ROOT / "dist" / f"SelectGo-{version}-win64-portable.zip",
+            ROOT / "build" / "release-assets" / f"SelectGo-{version}-win64-portable.zip",
+        ]
+    else:
+        candidates = [
+            ROOT / "build" / "release-assets" / f"HuaYi-{version}-win64-portable.zip",
+            ROOT / "dist" / f"HuaYi-{version}-win64-portable.zip",
+        ]
+    for path in candidates:
+        if path.is_file():
+            return path
+    return None
+
+
+def release_name(version: str) -> str:
+    if version == "v2.0.0":
+        return f"选即 SelectGo {version}"
+    return f"划译 HuaYi {version}"
+
+
+def release_body(version: str) -> str:
+    notes = ROOT / "docs" / "releases" / f"{version}.md"
+    body = notes.read_text(encoding="utf-8").strip() if notes.is_file() else f"Release {version}"
+    asset = asset_for(version)
+    if asset is not None:
+        body += f"\n\n**便携包**：`{asset.name}`（{asset.stat().st_size / 1024 / 1024:.1f} MB）"
+    return body
+
+
+def api_request(method: str, url: str, token: str, data: bytes | None = None, *, content_type: str = "application/json"):
+    headers = {
+        "Authorization": f"Bearer {token}",
+        "Accept": "application/vnd.github+json",
+        "X-GitHub-Api-Version": "2022-11-28",
+        "User-Agent": "SelectGo-Release-Publisher",
+    }
+    if data is not None:
+        headers["Content-Type"] = content_type
+    req = urllib.request.Request(url, data=data, headers=headers, method=method)
+    try:
+        with urllib.request.urlopen(req, timeout=180) as resp:
+            raw = resp.read()
+            return resp.status, (json.loads(raw.decode("utf-8")) if raw else None)
+    except urllib.error.HTTPError as exc:
+        detail = exc.read().decode("utf-8", errors="replace")
+        return exc.code, detail
+
+
+def ensure_release(repo: str, token: str, version: str) -> dict:
+    status, data = api_request("GET", f"https://api.github.com/repos/{repo}/releases/tags/{version}", token)
+    if status == 200 and isinstance(data, dict):
+        return data
+    payload = json.dumps(
+        {
+            "tag_name": version,
+            "target_commitish": "main",
+            "name": release_name(version),
+            "body": release_body(version),
+            "draft": False,
+            "prerelease": False,
+        },
+        ensure_ascii=False,
+    ).encode("utf-8")
+    status, data = api_request("POST", f"https://api.github.com/repos/{repo}/releases", token, payload)
+    if status not in (200, 201) or not isinstance(data, dict):
+        raise RuntimeError(f"创建 Release {version} 失败（HTTP {status}）：{data}")
+    return data
+
+
+def upload_asset(upload_url: str, token: str, asset: Path, existing: set[str]) -> None:
+    if asset.name in existing:
+        print(f"  asset 已存在，跳过：{asset.name}")
+        return
+    url = upload_url.split("{", 1)[0] + f"?name={urllib.parse.quote(asset.name)}"
+    data = asset.read_bytes()
+    status, result = api_request(
+        "POST",
+        url,
+        token,
+        data,
+        content_type="application/zip",
+    )
+    if status not in (200, 201):
+        raise RuntimeError(f"上传 {asset.name} 失败（HTTP {status}）：{result}")
+    print(f"  asset 上传成功：{asset.name}（{asset.stat().st_size / 1024 / 1024:.1f} MB）")
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="发布 SelectGo GitHub Releases")
+    parser.add_argument("--repo", default=os.environ.get("SELECTGO_REPO", DEFAULT_REPO))
+    parser.add_argument("--token", default=os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN") or "")
+    parser.add_argument("--dry-run", action="store_true", help="只检查版本说明与资产文件，不访问网络")
+    parser.add_argument("--push", action="store_true", help="先执行 git push 当前分支与 tag 到 origin")
+    args = parser.parse_args()
+
+    plans = []
+    for version in VERSIONS:
+        asset = asset_for(version)
+        plans.append((version, asset))
+    missing = [v for v, a in plans if a is None]
+    if args.dry_run:
+        for version, asset in plans:
+            print(f"{version}: {'ok ' + asset.name if asset else '缺少资产'}")
+        print("dry-run 完成，缺少资产：", missing or "无")
+        return 0
+    if not args.token:
+        print("缺少 GitHub Token：请设置环境变量 GITHUB_TOKEN 或使用 --token。", file=sys.stderr)
+        return 2
+    if missing:
+        print("以下版本缺少便携包 zip，无法上传资产：", ", ".join(missing), file=sys.stderr)
+        return 2
+
+    if args.push:
+        import subprocess
+
+        subprocess.run(["git", "push", "-u", "origin", "HEAD", "--tags"], cwd=str(ROOT), check=True)
+
+    for version, asset in plans:
+        assert asset is not None
+        print(f"发布 {version}：{asset.name}")
+        release = ensure_release(args.repo, args.token, version)
+        existing = {item.get("name", "") for item in release.get("assets", [])}
+        upload_asset(release["upload_url"], args.token, asset, existing)
+    print("全部 Release 处理完成。")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

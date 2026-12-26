@@ -1,0 +1,11 @@
+__pycache__/
+*.py[cod]
+*.pytest_cache/
+.pytest_cache/
+build/
+dist/
+_prev*.png
+_probe.png
+*.log
+.venv/
+.workbuddy/
