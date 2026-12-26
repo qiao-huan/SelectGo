@@ -179,20 +179,22 @@ def main() -> int:
     if not token:
         print("缺少 GitHub Token：请设置环境变量 GITHUB_TOKEN、使用 --token，或写入 ~/.selectgo/github_token。", file=sys.stderr)
         return 2
-    if missing:
-        print("以下版本缺少便携包 zip，无法上传资产：", ", ".join(missing), file=sys.stderr)
-        return 2
-
     if args.push:
         import subprocess
 
         subprocess.run(["git", "push", "-u", "origin", "HEAD", "--tags"], cwd=str(ROOT), check=True)
 
     for version, asset in plans:
-        assert asset is not None
-        print(f"发布 {version}：{asset.name}")
+        print(f"发布 {version}：{asset.name if asset else '（本地无历史包，检查远端是否已上传）'}")
         release = ensure_release(args.repo, token, version)
-        existing = {item.get("name", "") for item in release.get("assets", [])}
+        assets = release.get("assets", [])
+        existing = {item.get("name", "") for item in assets}
+        if asset is None:
+            if any(item.get("state") == "uploaded" for item in assets):
+                print("  远端已有资产，跳过")
+                continue
+            print(f"  {version} 缺少本地便携包且远端无资产", file=sys.stderr)
+            return 2
         upload_asset(release["upload_url"], token, asset, existing)
     print("全部 Release 处理完成。")
     return 0
