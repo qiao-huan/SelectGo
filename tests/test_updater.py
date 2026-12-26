@@ -34,15 +34,21 @@ class FakeResponse:
 
 
 class FakeSession:
-    def __init__(self, response):
+    def __init__(self, response, head_response=None):
         self.response = response
+        self.head_response = head_response
         self.calls = []
+        self.head_calls = []
 
     def get(self, url, **kwargs):
         self.calls.append((url, kwargs))
         if isinstance(self.response, Exception):
             raise self.response
         return self.response
+
+    def head(self, url, **kwargs):
+        self.head_calls.append((url, kwargs))
+        return self.head_response or FakeResponse(404, {})
 
 
 def test_version_parsing_and_comparison() -> None:
@@ -108,8 +114,37 @@ def test_check_for_update_and_error_mapping() -> None:
         updater.check_for_update("2.1.0", session=FakeSession(requests.exceptions.Timeout("boom")))
     with pytest.raises(updater.UpdateError):
         updater.check_for_update("2.1.0", session=FakeSession(FakeResponse(200, ValueError("bad"))))
+    # 403/500 且回退也拿不到有效跳转 -> 仍报错
     with pytest.raises(updater.UpdateError):
         updater.check_for_update("2.1.0", session=FakeSession(FakeResponse(500, {})))
+
+
+def test_api_rate_limit_falls_back_to_releases_redirect() -> None:
+    class FallbackSession(FakeSession):
+        def get(self, url, **kwargs):
+            self.calls.append((url, kwargs))
+            if "api.github.com" in url:
+                return FakeResponse(403, {})
+            return FakeResponse(
+                302,
+                {},
+                headers={"Location": "https://github.com/qiao-huan/SelectGo/releases/tag/v2.1.1"},
+            )
+
+    sess = FallbackSession(
+        None,
+        head_response=FakeResponse(200, {}, headers={"Content-Length": "32236420"}),
+    )
+    info = updater.check_for_update("2.1.0", session=sess)
+    assert info is not None
+    assert info.version == "2.1.1"
+    assert info.tag == "v2.1.1"
+    assert info.asset is not None
+    assert info.asset.name == "SelectGo-Setup-2.1.1.exe"
+    assert info.asset.size == 32236420
+    assert info.asset.download_url.endswith("/releases/download/v2.1.1/SelectGo-Setup-2.1.1.exe")
+    assert any("releases/latest" in url for url, _ in sess.calls)
+    assert sess.calls[-1][1]["allow_redirects"] is False
 
 
 def test_download_update_verifies_size_digest_and_progress(tmp_path) -> None:

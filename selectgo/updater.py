@@ -13,6 +13,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import urllib.parse
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
@@ -153,12 +154,72 @@ def fetch_latest_release(
     if status == 404:
         raise UpdateError("还没有发布任何版本。")
     if status >= 400:
+        # GitHub API 未登录限流（共享出口 IP 常见 403/429）或服务端异常时，
+        # 回退到 Releases 页面跳转 + 固定下载地址，不依赖 API 配额。
+        if status in (403, 429) or status >= 500:
+            try:
+                return _fetch_latest_release_fallback(timeout=timeout, session=session)
+            except UpdateError:
+                pass
         raise UpdateError(f"更新服务返回错误（HTTP {status}）。")
     try:
         data = resp.json()
     except ValueError as exc:
         raise UpdateError("更新服务返回了无法解析的数据。") from exc
     return release_from_payload(data)
+
+
+def _fetch_latest_release_fallback(
+    *, timeout: float = 10.0, session: requests.Session | None = None
+) -> UpdateInfo:
+    """不经过 GitHub API：从 /releases/latest 的 302 跳转解析版本号，再探测安装包地址。"""
+    headers = {"User-Agent": USER_AGENT}
+    getter = session.get if session is not None else requests.get
+    try:
+        resp = getter(RELEASES_PAGE, headers=headers, timeout=timeout, allow_redirects=False)
+    except requests.exceptions.RequestException as exc:
+        raise UpdateError(f"无法连接更新服务：{exc}") from exc
+    location = ""
+    headers_obj = getattr(resp, "headers", None)
+    if headers_obj is not None:
+        location = str(headers_obj.get("Location") or headers_obj.get("location") or "")
+    if not location:
+        location = str(getattr(resp, "url", "") or "")
+    match = re.search(r"/releases/tag/([^/?#]+)", location)
+    if not match:
+        raise UpdateError("无法获取最新版本信息。")
+    tag = urllib.parse.unquote(match.group(1)).strip()
+    version = tag.lstrip("vV").strip()
+    if not version:
+        raise UpdateError("最新 Release 缺少版本标签")
+    html_url = f"https://github.com/{GITHUB_REPO}/releases/tag/{urllib.parse.quote(tag)}"
+    setup_name = f"SelectGo-Setup-{version}.exe"
+    download_url = (
+        f"https://github.com/{GITHUB_REPO}/releases/download/"
+        f"{urllib.parse.quote(tag)}/{urllib.parse.quote(setup_name)}"
+    )
+    asset: ReleaseAsset | None = None
+    try:
+        head = getattr(session, "head", None) if session is not None else None
+        if head is None:
+            head = requests.head
+        hresp = head(download_url, headers=headers, timeout=timeout, allow_redirects=True)
+        if int(getattr(hresp, "status_code", 999) or 999) < 400:
+            try:
+                size = int((getattr(hresp, "headers", {}) or {}).get("Content-Length") or 0)
+            except (TypeError, ValueError):
+                size = 0
+            asset = ReleaseAsset(setup_name, download_url, max(0, size), "")
+    except Exception:
+        asset = None
+    return UpdateInfo(
+        version=version,
+        tag=tag,
+        name=f"选即 SelectGo {tag}",
+        notes="",
+        html_url=html_url,
+        asset=asset,
+    )
 
 
 def check_for_update(

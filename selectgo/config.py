@@ -11,7 +11,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-APP_VERSION = "2.1.0"
+APP_VERSION = "2.1.1"
 
 DEFAULT_TARGET_LANGUAGE = "简体中文"
 

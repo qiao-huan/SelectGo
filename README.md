@@ -316,12 +316,13 @@ python scripts/publish_releases.py
 
 ## 版本历史
 
-- 当前版本：**v2.1.0**
+- 当前版本：**v2.1.1**
 - 全部版本 Release：[Releases](https://github.com/qiao-huan/SelectGo/releases)
 - 各版本变更说明：[docs/releases](docs/releases)
 
 | 版本 | 亮点 |
 | --- | --- |
+| v2.1.1 | 自动更新支持 GitHub API 限流回退（Releases 跳转解析） |
 | v2.1.0 | 工具条复制按钮、双击选词/三击选段、安装版、自动更新、README 改版 |
 | v2.0.0 | 更名「选即 / SelectGo」，配置平滑迁移 |
 | v1.8.0 | 修复与 Snipaste 等截图工具冲突 |
