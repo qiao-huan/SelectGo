@@ -11,7 +11,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-APP_VERSION = "2.0.0"
+APP_VERSION = "2.1.0"
 
 DEFAULT_TARGET_LANGUAGE = "简体中文"
 
@@ -421,6 +421,7 @@ class AppConfig:
     features: dict[str, FeatureConfig] = field(default_factory=dict)
     rules: list[RuleConfig] = field(default_factory=list)
     autostart: bool = True  # 默认开机静默自启动（登录后常驻托盘，不弹窗）
+    auto_update: bool = True  # 默认启动后自动检查并后台下载更新
     context_count: int = DEFAULT_CONTEXT_COUNT  # 翻译上下文：附带最近 N 次翻译记录（0 = 关闭）
 
     def __post_init__(self) -> None:
@@ -496,6 +497,7 @@ class AppConfig:
             "features": {k: v.to_dict() for k, v in self.features.items()},
             "rules": [r.to_dict() for r in self.rules],
             "autostart": self.autostart,
+            "auto_update": bool(self.auto_update),
             "context_count": normalize_context_count(self.context_count),
         }
 
@@ -558,6 +560,7 @@ class AppConfig:
             features=features,
             rules=rules,
             autostart=autostart,
+            auto_update=bool(d.get("auto_update", True)),
             context_count=normalize_context_count(
                 d.get("context_count", DEFAULT_CONTEXT_COUNT)
             ),

@@ -178,6 +178,21 @@ _SCREENSHOT_CLASS_HINTS = (
 )
 
 
+# 双击/三击触发划词时排除的进程（资源管理器里双击多为打开文件/文件夹，不是选字）
+CLICK_SELECTION_EXCLUDED_PROCESSES = {"explorer.exe"}
+
+
+def is_click_trigger_excluded_foreground() -> bool:
+    """前台是资源管理器等“双击不代表选字”的应用时，不响应双击划词。"""
+    try:
+        info = _foreground_window_info()
+        if not info:
+            return False
+        return str(info.get("process", "")).lower() in CLICK_SELECTION_EXCLUDED_PROCESSES
+    except Exception:
+        return False
+
+
 def foreground_hwnd() -> int:
     try:
         return int(user32.GetForegroundWindow() or 0)

@@ -33,29 +33,45 @@ VERSIONS = [
     "v1.7.0",
     "v1.8.0",
     "v2.0.0",
+    "v2.1.0",
 ]
 DEFAULT_REPO = "qiao-huan/SelectGo"
 
 
-def asset_for(version: str) -> Path | None:
-    if version == "v2.0.0":
-        candidates = [
-            ROOT / "dist" / f"SelectGo-{version}-win64-portable.zip",
-            ROOT / "build" / "release-assets" / f"SelectGo-{version}-win64-portable.zip",
-        ]
-    else:
-        candidates = [
-            ROOT / "build" / "release-assets" / f"HuaYi-{version}-win64-portable.zip",
-            ROOT / "dist" / f"HuaYi-{version}-win64-portable.zip",
-        ]
-    for path in candidates:
+def _version_tuple(version: str) -> tuple[int, ...]:
+    return tuple(int(p) for p in version.lstrip("v").split("."))
+
+
+def assets_for(version: str) -> list[Path]:
+    """返回某个版本需要上传的本地资产（便携包 + 从 v2.1.0 起的安装包）。"""
+    found: list[Path] = []
+    portable_name = (
+        f"SelectGo-{version}-win64-portable.zip"
+        if _version_tuple(version) >= (2, 0, 0)
+        else f"HuaYi-{version}-win64-portable.zip"
+    )
+    portable_candidates = [
+        ROOT / "dist" / portable_name,
+        ROOT / "build" / "release-assets" / portable_name,
+    ]
+    for path in portable_candidates:
         if path.is_file():
-            return path
-    return None
+            found.append(path)
+            break
+    if _version_tuple(version) >= (2, 1, 0):
+        setup_name = f"SelectGo-Setup-{version.lstrip('v')}.exe"
+        for path in (
+            ROOT / "dist" / setup_name,
+            ROOT / "build" / "release-assets" / setup_name,
+        ):
+            if path.is_file():
+                found.append(path)
+                break
+    return found
 
 
 def release_name(version: str) -> str:
-    if version == "v2.0.0":
+    if _version_tuple(version) >= (2, 0, 0):
         return f"选即 SelectGo {version}"
     return f"划译 HuaYi {version}"
 
@@ -63,9 +79,10 @@ def release_name(version: str) -> str:
 def release_body(version: str) -> str:
     notes = ROOT / "docs" / "releases" / f"{version}.md"
     body = notes.read_text(encoding="utf-8").strip() if notes.is_file() else f"Release {version}"
-    asset = asset_for(version)
-    if asset is not None:
-        body += f"\n\n**便携包**：`{asset.name}`（{asset.stat().st_size / 1024 / 1024:.1f} MB）"
+    assets = assets_for(version)
+    if assets:
+        lines = [f"- `{asset.name}`（{asset.stat().st_size / 1024 / 1024:.1f} MB）" for asset in assets]
+        body += "\n\n**下载**：\n" + "\n".join(lines)
     return body
 
 
@@ -167,13 +184,11 @@ def main() -> int:
 
     plans = []
     for version in VERSIONS:
-        asset = asset_for(version)
-        plans.append((version, asset))
-    missing = [v for v, a in plans if a is None]
+        plans.append((version, assets_for(version)))
     if args.dry_run:
-        for version, asset in plans:
-            print(f"{version}: {'ok ' + asset.name if asset else '缺少资产'}")
-        print("dry-run 完成，缺少资产：", missing or "无")
+        for version, assets in plans:
+            print(f"{version}: " + (", ".join(a.name for a in assets) if assets else "本地无资产（检查远端）"))
+        print("dry-run 完成，缺少本地资产的版本：", [v for v, a in plans if not a] or "无")
         return 0
     token = (args.token or "").strip() or load_token()
     if not token:
@@ -184,18 +199,20 @@ def main() -> int:
 
         subprocess.run(["git", "push", "-u", "origin", "HEAD", "--tags"], cwd=str(ROOT), check=True)
 
-    for version, asset in plans:
-        print(f"发布 {version}：{asset.name if asset else '（本地无历史包，检查远端是否已上传）'}")
+    for version, local_assets in plans:
+        names = ", ".join(a.name for a in local_assets) if local_assets else "（本地无历史包，检查远端）"
+        print(f"发布 {version}：{names}")
         release = ensure_release(args.repo, token, version)
-        assets = release.get("assets", [])
-        existing = {item.get("name", "") for item in assets}
-        if asset is None:
-            if any(item.get("state") == "uploaded" for item in assets):
+        remote_assets = release.get("assets", [])
+        existing = {item.get("name", "") for item in remote_assets}
+        if not local_assets:
+            if any(item.get("state") == "uploaded" for item in remote_assets):
                 print("  远端已有资产，跳过")
                 continue
-            print(f"  {version} 缺少本地便携包且远端无资产", file=sys.stderr)
+            print(f"  {version} 缺少本地资产且远端无资产", file=sys.stderr)
             return 2
-        upload_asset(release["upload_url"], token, asset, existing)
+        for asset in local_assets:
+            upload_asset(release["upload_url"], token, asset, existing)
     print("全部 Release 处理完成。")
     return 0
 

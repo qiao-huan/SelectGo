@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import sys
 import threading
 import time
 from dataclasses import dataclass
@@ -13,7 +14,7 @@ from PySide6.QtGui import QCursor
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtWidgets import QApplication, QMenu, QSystemTrayIcon
 
-from . import APP_NAME, __version__
+from . import APP_NAME, __version__, updater
 from .config import (
     MAX_CONTEXT_COUNT,
     ROLE_CHAT,
@@ -38,6 +39,7 @@ from .ui.settings_window import SettingsWindow
 from .ui.theme import apply_app_theme
 from .ui.toolbar import SelectionToolbar
 from .win import uia, winutil
+from .win.clipboard import write_clipboard_text
 from .win.extractor import ExtractResult, SelectionExtractor
 from .win.mouse_hook import MouseHookListener
 
@@ -57,6 +59,12 @@ class _ChatEmitter(QObject):
     finished = Signal(int, str)
     failed = Signal(int, str)
     closed = Signal(int)
+
+
+class _UpdateEmitter(QObject):
+    checked = Signal(bool, object)     # manual, UpdateInfo | None
+    downloaded = Signal(object)        # (UpdateInfo, Path)
+    failed = Signal(bool, str)         # manual, message
 
 
 @dataclass
@@ -93,6 +101,20 @@ class AppController(QObject):
 
         self.last_extract: ExtractResult | None = None
         self.last_popup_latency_ms: int = 0
+        self._pending_click_anchor = QPoint(0, 0)
+        self._multi_click_timer = QTimer(self)
+        self._multi_click_timer.setSingleShot(True)
+        self._multi_click_timer.setInterval(self.MULTI_CLICK_DELAY_MS)
+        self._multi_click_timer.timeout.connect(self._commit_multi_click)
+
+        # 自动更新状态
+        self._update_checking = False
+        self._update_downloading = False
+        self._pending_update: tuple | None = None
+        self._update_emitter = _UpdateEmitter(self)
+        self._update_emitter.checked.connect(self._on_update_checked)
+        self._update_emitter.downloaded.connect(self._on_update_downloaded)
+        self._update_emitter.failed.connect(self._on_update_failed)
 
         self.toolbar = SelectionToolbar()
         self.result = ResultWindow()
@@ -112,6 +134,11 @@ class AppController(QObject):
         menu = QMenu()
         self._act_settings = menu.addAction(icons.icon("settings", "#B7C3D9", 15), "打开设置")
         self._act_settings.triggered.connect(self.open_settings)
+        self._act_check_update = menu.addAction(icons.icon("refresh", "#B7C3D9", 15), "检查更新")
+        self._act_check_update.triggered.connect(lambda _checked=False: self.check_for_updates(manual=True))
+        self._act_install_update = menu.addAction(icons.icon("download", "#7CE0B4", 15), "")
+        self._act_install_update.setVisible(False)
+        self._act_install_update.triggered.connect(self._on_install_update_triggered)
         self._act_toggle = menu.addAction("暂停划词")
         self._act_toggle.triggered.connect(self._on_tray_toggle_triggered)
         menu.addSeparator()
@@ -120,16 +147,21 @@ class AppController(QObject):
         self._tray_menu = menu  # 防止菜单被 GC
         tray.setContextMenu(menu)
         tray.activated.connect(self._on_tray_activated)
+        tray.messageClicked.connect(self._on_tray_message_clicked)
         self._sync_tray_toggle()
         tray.show()
         return tray
 
+    MULTI_CLICK_DELAY_MS = 130
+
     def _wire_signals(self) -> None:
         self.hook.drag_finished.connect(self._on_drag_finished)
+        self.hook.multi_click.connect(self._on_multi_click)
         self.hook.pointer_down.connect(self._on_pointer_down)
         self.hook.hook_failed.connect(self._on_hook_failed)
 
         self.toolbar.feature_triggered.connect(self._on_feature_triggered)
+        self.toolbar.copy_requested.connect(self._on_copy_selection_requested)
 
         self.result.retry_requested.connect(self._on_retry_requested)
         self.result.settings_requested.connect(self._on_result_settings_requested)
@@ -142,6 +174,147 @@ class AppController(QObject):
         except Exception:
             pass
         self.hook.start()
+        if self.config.auto_update and not os.environ.get("SELECTGO_DISABLE_UPDATE_CHECK"):
+            QTimer.singleShot(3000, lambda: self.check_for_updates(manual=False))
+
+    # ================================================================== 自动更新
+    def _set_update_status(self, text: str, kind: str = "hint") -> None:
+        if self._settings is not None:
+            try:
+                self._settings.set_update_status(text, kind)
+            except Exception:
+                pass
+
+    def check_for_updates(self, manual: bool = False) -> None:
+        if os.environ.get("SELECTGO_DISABLE_UPDATE_CHECK"):
+            return
+        if self._update_checking or self._update_downloading:
+            if manual:
+                self._notify("检查更新", "正在检查或下载更新，请稍候…", msec=2500)
+            return
+        self._update_checking = True
+        if manual:
+            self._notify("检查更新", f"正在检查新版本（当前 v{__version__}）…", msec=2200)
+            self._set_update_status("正在检查更新…")
+        threading.Thread(
+            target=self._run_update_check,
+            args=(bool(manual),),
+            name="SelectGo-Update-Check",
+            daemon=True,
+        ).start()
+
+    def _run_update_check(self, manual: bool) -> None:
+        try:
+            info = updater.fetch_latest_release()
+            newer = info if updater.is_newer(info.version, __version__) else None
+        except Exception as exc:
+            self._update_emitter.failed.emit(manual, str(exc))
+            return
+        self._update_emitter.checked.emit(manual, newer)
+
+    def _on_update_checked(self, manual: bool, info) -> None:
+        self._update_checking = False
+        if info is None:
+            if manual:
+                self._notify("检查更新", f"已是最新版本 v{__version__}", msec=3000)
+                self._set_update_status(f"已是最新版本 v{__version__}", "success")
+            return
+        if not getattr(sys, "frozen", False):
+            if manual:
+                msg = f"发现新版本 v{info.version}（当前为源码运行，不自动安装；请前往 GitHub Releases 下载）。"
+                self._notify("发现新版本", msg, msec=6000)
+                self._set_update_status(msg, "warning")
+            return
+        if info.asset is None:
+            msg = f"发现新版本 v{info.version}，但该版本未提供安装包，请前往 GitHub Releases 手动下载。"
+            if manual:
+                self._notify("发现新版本", msg, msec=6000)
+                self._set_update_status(msg, "warning")
+            return
+        self._set_update_status(f"发现新版本 v{info.version}，正在后台下载安装包…")
+        self._notify("发现新版本", f"发现新版本 v{info.version}，正在后台下载安装包…", msec=3500)
+        self._start_update_download(info)
+
+    def _start_update_download(self, info) -> None:
+        if self._update_downloading:
+            return
+        self._update_downloading = True
+        threading.Thread(
+            target=self._run_update_download,
+            args=(info,),
+            name="SelectGo-Update-Download",
+            daemon=True,
+        ).start()
+
+    def _run_update_download(self, info) -> None:
+        try:
+            path = updater.download_update(info)
+        except Exception as exc:
+            self._update_emitter.failed.emit(False, str(exc))
+            return
+        self._update_emitter.downloaded.emit((info, path))
+
+    def _on_update_downloaded(self, payload) -> None:
+        self._update_downloading = False
+        info, path = payload
+        if path is None or not path.exists():
+            return
+        self._pending_update = (info, path)
+        self._act_install_update.setText(f"安装更新 v{info.version} 并重启")
+        self._act_install_update.setVisible(True)
+        self._set_update_status(
+            f"新版本 v{info.version} 已下载完成，点击托盘菜单「安装更新 v{info.version} 并重启」立即安装。",
+            "success",
+        )
+        self._notify(
+            "更新已准备好",
+            f"新版本 v{info.version} 已下载完成，点击本通知或托盘菜单「安装更新 v{info.version} 并重启」立即更新。",
+            msec=9000,
+        )
+
+    def _on_update_failed(self, manual: bool, message: str) -> None:
+        if self._update_checking:
+            self._update_checking = False
+            text = f"检查更新失败：{message}"
+            if manual:
+                self._notify("检查更新失败", text, QSystemTrayIcon.MessageIcon.Warning, 4500)
+                self._set_update_status(text, "error")
+            return
+        self._update_downloading = False
+        text = f"下载更新失败：{message}"
+        if manual:
+            self._notify("更新失败", text, QSystemTrayIcon.MessageIcon.Warning, 4500)
+            self._set_update_status(text, "error")
+
+    def _on_tray_message_clicked(self) -> None:
+        if self._pending_update is not None:
+            self._install_pending_update()
+
+    def _on_install_update_triggered(self, _checked: bool = False) -> None:
+        self._install_pending_update()
+
+    def _install_pending_update(self) -> None:
+        if self._pending_update is None:
+            return
+        info, path = self._pending_update
+        if not path.exists():
+            self._pending_update = None
+            self._act_install_update.setVisible(False)
+            self._notify("更新失败", "安装包文件已不存在，请重新检查更新。", QSystemTrayIcon.MessageIcon.Warning, 4000)
+            return
+        if not getattr(sys, "frozen", False):
+            self._notify("无法自动安装", "当前为源码运行模式，不执行安装包；请手动运行下载的安装程序。", QSystemTrayIcon.MessageIcon.Warning, 4500)
+            return
+        try:
+            updater.launch_installer(path, current_exe=sys.executable)
+        except Exception as exc:
+            self._notify("安装更新失败", f"无法启动安装程序：{exc}", QSystemTrayIcon.MessageIcon.Warning, 4500)
+            return
+        self._notify("正在更新", f"正在安装 v{info.version}，完成后将自动重启选即…", msec=2000)
+        self.shutdown()
+        app = QApplication.instance()
+        if app is not None:
+            app.quit()
 
     # ================================================================== 设置窗口
     @property
@@ -175,6 +348,9 @@ class AppController(QObject):
         if self._settings is None:
             self._settings = SettingsWindow(self.store, self.config)
             self._settings.config_saved.connect(self._on_config_saved)
+            self._settings.update_check_requested.connect(
+                lambda: self.check_for_updates(manual=True)
+            )
         self._settings.present(self.config)
         self._settings.raise_()
         self._settings.activateWindow()
@@ -187,6 +363,9 @@ class AppController(QObject):
         self.result.configure_display(self.config.display, self.config.protection)
         if not self.config.selection.enabled:
             self.toolbar.dismiss()
+        if self.config.auto_update and not self._update_checking and not self._update_downloading and self._pending_update is None:
+            if not os.environ.get("SELECTGO_DISABLE_UPDATE_CHECK"):
+                QTimer.singleShot(800, lambda: self.check_for_updates(manual=False))
 
     def _refresh_toolbar_features(self) -> None:
         specs = enabled_features(self.config)
@@ -293,6 +472,43 @@ class AppController(QObject):
         # 等目标程序把选区/松开事件处理完，再取词。22ms 足以让浏览器与 Office 更新选区。
         QTimer.singleShot(22, lambda: self._extract_and_show(QPoint(anchor)))
 
+    def _on_multi_click(self, x: int, y: int, count: int) -> None:
+        """双击（选词）/三击（选段）后触发划词；同样必须避开截图工具浮层。"""
+        if not self.config.selection.enabled:
+            return
+        if not enabled_features(self.config):
+            return
+        try:
+            if winutil.is_foreground_own_process():
+                return
+            if winutil.is_own_process_at(x, y):
+                return
+            # 与拖选同样的截图浮层保护：绝不能在 Snipaste 等选区里模拟 Ctrl+C
+            if winutil.is_screenshot_overlay_foreground():
+                return
+            if winutil.is_click_trigger_excluded_foreground():
+                return
+        except Exception:
+            pass
+        # 三击会连续触发第二次（count=2）与第三次（count=3）点击：短暂去抖，只处理最后一次
+        self._pending_click_anchor = QCursor.pos()
+        self._multi_click_timer.start()
+
+    def _commit_multi_click(self) -> None:
+        if not self.config.selection.enabled:
+            return
+        try:
+            if winutil.is_foreground_own_process():
+                return
+            if winutil.is_screenshot_overlay_foreground():
+                return
+            if winutil.is_click_trigger_excluded_foreground():
+                return
+        except Exception:
+            pass
+        anchor = QPoint(self._pending_click_anchor)
+        QTimer.singleShot(22, lambda: self._extract_and_show(QPoint(anchor)))
+
     def _extract_and_show(self, anchor: QPoint) -> None:
         if not self.config.selection.enabled:
             return
@@ -339,6 +555,20 @@ class AppController(QObject):
         if not text:
             return
         self._start_request(feature_id, text, self.toolbar.anchor())
+
+    def _on_copy_selection_requested(self) -> None:
+        text = self._current_text.strip()
+        if not text:
+            return
+        ok = False
+        try:
+            ok = write_clipboard_text(text)
+        except Exception:
+            ok = False
+        if not ok:
+            clipboard = QApplication.clipboard()
+            if clipboard is not None:
+                clipboard.setText(text)
 
     def _on_retry_requested(self) -> None:
         if self._last_request is None:
@@ -568,6 +798,10 @@ class AppController(QObject):
 
     def shutdown(self) -> None:
         self._cancel_active_job()
+        try:
+            self._multi_click_timer.stop()
+        except Exception:
+            pass
         try:
             self.hook.stop()
         except Exception:

@@ -66,6 +66,7 @@ QPushButton#featureBtnAccent:pressed {
 
 class SelectionToolbar(QWidget):
     feature_triggered = Signal(str)
+    copy_requested = Signal()
 
     SHADOW_X = 14
     SHADOW_TOP = 12
@@ -128,6 +129,23 @@ class SelectionToolbar(QWidget):
         self._features_layout.setContentsMargins(0, 0, 0, 0)
         self._features_layout.setSpacing(2)
         row.addWidget(self._features_host)
+
+        # 最右侧独立的“复制”按钮：只复制当前选中的文字，不触发翻译/问答
+        sep_copy = QFrame(self._panel)
+        sep_copy.setFixedSize(1, 18)
+        sep_copy.setStyleSheet("background: rgba(80, 96, 130, 0.55); border: none;")
+        row.addSpacing(3)
+        row.addWidget(sep_copy)
+        row.addSpacing(2)
+        self._copy_button = QPushButton("复制", self._panel)
+        self._copy_button.setObjectName("featureBtn")
+        self._copy_button.setIcon(icons.icon("copy", "#A3B1CC", 16))
+        self._copy_button.setIconSize(QSize(16, 16))
+        self._copy_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._copy_button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self._copy_button.setToolTip("复制选中的文字到剪贴板")
+        self._copy_button.clicked.connect(self._on_copy_clicked)
+        row.addWidget(self._copy_button)
 
         self._feature_buttons: list[QPushButton] = []
         self._anim: QParallelAnimationGroup | None = None
@@ -408,6 +426,12 @@ class SelectionToolbar(QWidget):
         return self._panel.rect().contains(local)
 
     # ------------------------------------------------------------------ 交互
+    def _on_copy_clicked(self) -> None:
+        anchor = QPoint(self._anchor)
+        self.dismiss()
+        self._anchor = anchor
+        self.copy_requested.emit()
+
     def _on_feature_clicked(self, feature_id: str) -> None:
         self._sync_anchor_to_button()
         anchor = QPoint(self._anchor)

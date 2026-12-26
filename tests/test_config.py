@@ -439,3 +439,17 @@ def test_legacy_huayi_config_is_loaded_when_new_config_missing(tmp_path, monkeyp
     explicit = ConfigStore(tmp_path / "elsewhere" / "config.json")
     assert explicit.exists is False
     assert explicit.load().target_language == "简体中文"
+
+
+def test_auto_update_default_and_roundtrip(tmp_path) -> None:
+    cfg = default_config()
+    assert cfg.auto_update is True
+    cfg.auto_update = False
+    store = ConfigStore(tmp_path / "auto_update.json")
+    store.save(cfg)
+    assert store.load().auto_update is False
+    raw = json.loads((tmp_path / "auto_update.json").read_text(encoding="utf-8"))
+    assert raw["auto_update"] is False
+    raw.pop("auto_update")
+    assert AppConfig.from_dict(raw).auto_update is True
+    assert cfg.clone().auto_update is False

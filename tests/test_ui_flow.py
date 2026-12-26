@@ -1509,3 +1509,228 @@ def test_controller_skips_selection_when_screenshot_overlay_active(server, qapp,
         assert ctrl.last_extract is not None
     finally:
         ctrl.shutdown()
+
+
+def test_toolbar_copy_button_is_rightmost_and_copies_selection(server, qapp, tmp_path) -> None:
+    from selectgo.win.clipboard import capture_clipboard, read_clipboard_text, restore_clipboard
+
+    original = capture_clipboard()
+    ctrl, store = _make_controller(server, tmp_path)
+    try:
+        ctrl.extractor.text = "OpenAI 发布了 Windows 版本。"
+        ctrl._extract_and_show(QPoint(600, 320))
+        pump(180)
+        tb = ctrl.toolbar
+        assert tb.isVisible()
+        assert tb._copy_button.text() == "复制"
+        assert tb._copy_button.toolTip() == "复制选中的文字到剪贴板"
+        # 功能按钮仍只有学术翻译/问一问，复制按钮独立放在最右侧
+        assert [b.text() for b in tb._feature_buttons] == ["学术翻译", "问一问"]
+        last_feature = tb._feature_buttons[-1]
+        assert tb._copy_button.mapTo(tb._panel, QPoint(0, 0)).x() > last_feature.mapTo(tb._panel, QPoint(0, 0)).x()
+
+        seen: list[str] = []
+        tb.feature_triggered.connect(seen.append)
+        tb._copy_button.click()
+        pump(40)
+        assert read_clipboard_text() == "OpenAI 发布了 Windows 版本。"
+        assert seen == []  # 复制不会触发翻译/问答请求
+        assert not tb.isVisible()
+        assert ctrl._active_job_id is None
+    finally:
+        ctrl.shutdown()
+        if original is not None:
+            restore_clipboard(original)
+
+
+def test_controller_double_click_triggers_selection_but_not_in_screenshot(server, qapp, tmp_path, monkeypatch) -> None:
+    from selectgo.win import winutil
+
+    ctrl, store = _make_controller(server, tmp_path)
+    try:
+        ctrl.extractor.text = "双击选中的段落文本"
+        monkeypatch.setattr(winutil, "is_foreground_own_process", lambda: False)
+        monkeypatch.setattr(winutil, "is_own_process_at", lambda x, y: False)
+        monkeypatch.setattr(winutil, "is_screenshot_overlay_foreground", lambda: False)
+        monkeypatch.setattr(winutil, "is_click_trigger_excluded_foreground", lambda: False)
+
+        # 双击（count=2）：去抖后触发取词并弹出按钮条
+        ctrl._on_multi_click(600, 320, 2)
+        assert ctrl._multi_click_timer.isActive()
+        pump(260)
+        assert ctrl.toolbar.isVisible()
+        assert ctrl.last_extract is not None
+        assert ctrl.last_extract.text == "双击选中的段落文本"
+
+        ctrl.toolbar.dismiss()
+        ctrl.last_extract = None
+
+        # 连续双击+三击去抖：只处理最后一次，不重复弹两次
+        ctrl._on_multi_click(600, 320, 2)
+        ctrl._on_multi_click(600, 320, 3)
+        pump(260)
+        assert ctrl.toolbar.isVisible()
+        assert ctrl.last_extract is not None
+        ctrl.toolbar.dismiss()
+        ctrl.last_extract = None
+
+        # 截图工具浮层前台时（Snipaste 框选/处理中）：双击也不能取词或弹按钮条
+        monkeypatch.setattr(winutil, "is_screenshot_overlay_foreground", lambda: True)
+        ctrl._on_multi_click(600, 320, 2)
+        pump(260)
+        assert not ctrl.toolbar.isVisible()
+        assert ctrl.last_extract is None
+
+        # 资源管理器里双击通常是打开文件/文件夹，不触发划词
+        monkeypatch.setattr(winutil, "is_screenshot_overlay_foreground", lambda: False)
+        monkeypatch.setattr(winutil, "is_click_trigger_excluded_foreground", lambda: True)
+        ctrl._on_multi_click(600, 320, 2)
+        pump(260)
+        assert not ctrl.toolbar.isVisible()
+        assert ctrl.last_extract is None
+    finally:
+        ctrl.shutdown()
+
+
+def test_toolbar_copy_button_is_rightmost_and_copies_selection(server, qapp, tmp_path) -> None:
+    from selectgo.win.clipboard import capture_clipboard, read_clipboard_text, restore_clipboard
+
+    original = capture_clipboard()
+    ctrl, store = _make_controller(server, tmp_path)
+    try:
+        ctrl.extractor.text = "OpenAI 发布了 Windows 版本。"
+        ctrl._extract_and_show(QPoint(600, 320))
+        pump(180)
+        tb = ctrl.toolbar
+        assert tb.isVisible()
+        assert tb._copy_button.text() == "复制"
+        assert tb._copy_button.toolTip() == "复制选中的文字到剪贴板"
+        # 功能按钮仍只有学术翻译/问一问，复制按钮独立放在最右侧
+        assert [b.text() for b in tb._feature_buttons] == ["学术翻译", "问一问"]
+        last_feature = tb._feature_buttons[-1]
+        assert tb._copy_button.mapTo(tb._panel, QPoint(0, 0)).x() > last_feature.mapTo(tb._panel, QPoint(0, 0)).x()
+
+        seen: list[str] = []
+        tb.feature_triggered.connect(seen.append)
+        tb._copy_button.click()
+        pump(40)
+        assert read_clipboard_text() == "OpenAI 发布了 Windows 版本。"
+        assert seen == []  # 复制不会触发翻译/问答请求
+        assert not tb.isVisible()
+        assert ctrl._active_job_id is None
+    finally:
+        ctrl.shutdown()
+        if original is not None:
+            restore_clipboard(original)
+
+
+def test_controller_double_click_triggers_selection_but_not_in_screenshot(server, qapp, tmp_path, monkeypatch) -> None:
+    from selectgo.win import winutil
+
+    ctrl, store = _make_controller(server, tmp_path)
+    try:
+        ctrl.extractor.text = "双击选中的段落文本"
+        monkeypatch.setattr(winutil, "is_foreground_own_process", lambda: False)
+        monkeypatch.setattr(winutil, "is_own_process_at", lambda x, y: False)
+        monkeypatch.setattr(winutil, "is_screenshot_overlay_foreground", lambda: False)
+        monkeypatch.setattr(winutil, "is_click_trigger_excluded_foreground", lambda: False)
+
+        # 双击（count=2）：去抖后触发取词并弹出按钮条
+        ctrl._on_multi_click(600, 320, 2)
+        assert ctrl._multi_click_timer.isActive()
+        pump(260)
+        assert ctrl.toolbar.isVisible()
+        assert ctrl.last_extract is not None
+        assert ctrl.last_extract.text == "双击选中的段落文本"
+
+        ctrl.toolbar.dismiss()
+        ctrl.last_extract = None
+
+        # 连续双击+三击去抖：只处理最后一次，不重复弹两次
+        ctrl._on_multi_click(600, 320, 2)
+        ctrl._on_multi_click(600, 320, 3)
+        pump(260)
+        assert ctrl.toolbar.isVisible()
+        assert ctrl.last_extract is not None
+        ctrl.toolbar.dismiss()
+        ctrl.last_extract = None
+
+        # 截图工具浮层前台时（Snipaste 框选/处理中）：双击也不能取词或弹按钮条
+        monkeypatch.setattr(winutil, "is_screenshot_overlay_foreground", lambda: True)
+        ctrl._on_multi_click(600, 320, 2)
+        pump(260)
+        assert not ctrl.toolbar.isVisible()
+        assert ctrl.last_extract is None
+
+        # 资源管理器里双击通常是打开文件/文件夹，不触发划词
+        monkeypatch.setattr(winutil, "is_screenshot_overlay_foreground", lambda: False)
+        monkeypatch.setattr(winutil, "is_click_trigger_excluded_foreground", lambda: True)
+        ctrl._on_multi_click(600, 320, 2)
+        pump(260)
+        assert not ctrl.toolbar.isVisible()
+        assert ctrl.last_extract is None
+    finally:
+        ctrl.shutdown()
+
+
+def test_controller_auto_update_check_download_and_install_flow(server, qapp, tmp_path, monkeypatch) -> None:
+    import sys
+
+    from selectgo import updater
+
+    ctrl, store = _make_controller(server, tmp_path)
+    try:
+        monkeypatch.delenv("SELECTGO_DISABLE_UPDATE_CHECK", raising=False)
+        assert ctrl._act_check_update.text() == "检查更新"
+        assert not ctrl._act_install_update.isVisible()
+
+        asset = updater.ReleaseAsset(
+            name="SelectGo-Setup-9.9.9.exe",
+            download_url="https://example.com/setup.exe",
+            size=10,
+        )
+        info = updater.UpdateInfo("9.9.9", "v9.9.9", "选即 v9.9.9", "notes", "https://example.com", asset)
+        installer = tmp_path / "SelectGo-Setup-9.9.9.exe"
+        installer.write_bytes(b"fake-setup")
+
+        monkeypatch.setattr(sys, "frozen", True, raising=False)
+        monkeypatch.setattr(updater, "fetch_latest_release", lambda *a, **k: info)
+        monkeypatch.setattr(updater, "download_update", lambda i, *a, **k: installer)
+
+        ctrl.check_for_updates(manual=True)
+        assert wait_until(lambda: ctrl._pending_update is not None, timeout=4.0)
+        pump(40)
+        assert ctrl._pending_update == (info, installer)
+        assert ctrl._act_install_update.text() == "安装更新 v9.9.9 并重启"
+        assert ctrl._act_install_update.isVisible()
+        assert not ctrl._update_checking and not ctrl._update_downloading
+
+        # 点击托盘“安装更新”：调用静默安装器并退出当前程序
+        calls: list[tuple] = []
+        monkeypatch.setattr(
+            updater,
+            "launch_installer",
+            lambda path, current_exe=None: calls.append((path, current_exe)) or tmp_path / "x.cmd",
+        )
+        monkeypatch.setattr(ctrl, "shutdown", lambda: None)
+        monkeypatch.setattr(QApplication, "quit", staticmethod(lambda: None))
+        ctrl._on_install_update_triggered()
+        assert calls and calls[0][0] == installer
+        assert calls[0][1] == sys.executable
+
+        # 已是最新版本：不产生下载/待安装状态
+        ctrl._pending_update = None
+        ctrl._act_install_update.setVisible(False)
+        monkeypatch.setattr(updater, "fetch_latest_release", lambda *a, **k: updater.UpdateInfo("2.1.0", "v2.1.0", "", "", ""))
+        ctrl.check_for_updates(manual=False)
+        assert wait_until(lambda: not ctrl._update_checking, timeout=3.0)
+        assert ctrl._pending_update is None
+        assert not ctrl._act_install_update.isVisible()
+
+        # 检查失败：状态复位，不弹窗崩溃
+        monkeypatch.setattr(updater, "fetch_latest_release", lambda *a, **k: (_ for _ in ()).throw(updater.UpdateError("超时")))
+        ctrl.check_for_updates(manual=True)
+        assert wait_until(lambda: not ctrl._update_checking, timeout=3.0)
+        assert ctrl._pending_update is None
+    finally:
+        ctrl.shutdown()

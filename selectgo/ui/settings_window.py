@@ -140,6 +140,7 @@ def _set_invalid(widget: QWidget, flag: bool) -> None:
 
 class SettingsWindow(QWidget):
     config_saved = Signal(object)
+    update_check_requested = Signal()
 
     def __init__(self, store: ConfigStore, config: AppConfig) -> None:
         super().__init__(None)
@@ -418,6 +419,20 @@ class SettingsWindow(QWidget):
                 "开机自动启动（静默）",
                 "登录 Windows 后自动在系统托盘静默运行（不弹窗、不打开设置）；需要改设置时右键托盘图标即可。",
                 self._autostart_switch,
+                card,
+            )
+        )
+        cl.addWidget(self._row_sep(card))
+
+        self._auto_update_switch = ToggleSwitch(True)
+        self._auto_update_switch.setToolTip("启动后自动检查并下载新版本安装包")
+        self._auto_update_switch.toggled.connect(self._mark_dirty)
+        cl.addWidget(
+            self._setting_row(
+                "自动检查并下载更新",
+                "启动后在后台检查 GitHub Releases 最新版本；发现新版本自动下载安装包，并在托盘提示「安装更新并重启」。"
+                "关闭后仍可在托盘菜单或“关于”页手动检查更新。",
+                self._auto_update_switch,
                 card,
             )
         )
@@ -1413,6 +1428,14 @@ class SettingsWindow(QWidget):
         dl.addWidget(path_label)
         dl.addSpacing(8)
         btn_row = QHBoxLayout()
+        self._update_btn = QPushButton("检查更新", data_card)
+        self._update_btn.setObjectName("ghostButton")
+        self._update_btn.setIcon(icons.icon("refresh", "#A9B5CC", 15))
+        self._update_btn.setIconSize(QSize(15, 15))
+        self._update_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._update_btn.setToolTip("检查 GitHub Releases 上是否有新版本")
+        self._update_btn.clicked.connect(self.update_check_requested.emit)
+        btn_row.addWidget(self._update_btn)
         open_btn = QPushButton("打开配置目录", data_card)
         open_btn.setObjectName("ghostButton")
         open_btn.setIcon(icons.icon("folder", "#A9B5CC", 15))
@@ -1422,6 +1445,11 @@ class SettingsWindow(QWidget):
         btn_row.addWidget(open_btn)
         btn_row.addStretch(1)
         dl.addLayout(btn_row)
+        self._update_status = QLabel("", data_card)
+        self._update_status.setObjectName("hint")
+        self._update_status.setWordWrap(True)
+        self._update_status.hide()
+        dl.addWidget(self._update_status)
         layout.addWidget(data_card)
 
         foot = QLabel(f"选即 v{__version__} · 本地工具 · 配置采用原子写入，损坏时自动备份重建", page)
@@ -1474,6 +1502,7 @@ class SettingsWindow(QWidget):
         try:
             self._selection_switch.setChecked(cfg.selection.enabled)
             self._autostart_switch.setChecked(cfg.autostart)
+            self._auto_update_switch.setChecked(bool(cfg.auto_update))
             self._max_chars_spin.setValue(cfg.selection.max_chars)
             self._toolbar_timeout_spin.setValue(int(cfg.selection.toolbar_timeout))
             self._context_spin.setValue(int(cfg.context_count))
@@ -2040,6 +2069,7 @@ class SettingsWindow(QWidget):
             features=features,
             rules=[replace(r) for r in self._rules],
             autostart=self._autostart_switch.isChecked(),
+            auto_update=self._auto_update_switch.isChecked(),
             context_count=int(self._context_spin.value()),
         )
 
@@ -2155,6 +2185,18 @@ class SettingsWindow(QWidget):
             event.accept()
         else:
             event.ignore()
+
+    def set_update_status(self, text: str, kind: str = "hint") -> None:
+        """在“关于”页显示检查/下载更新的状态文字。"""
+        colors = {
+            "success": SUCCESS,
+            "warning": WARNING,
+            "error": DANGER,
+            "hint": "#7F8BA3",
+        }
+        self._update_status.setStyleSheet(f"color: {colors.get(kind, colors['hint'])}; font-size: 12px;")
+        self._update_status.setText(text)
+        self._update_status.setVisible(bool(text))
 
     def _open_config_dir(self) -> None:
         directory = self._store.directory

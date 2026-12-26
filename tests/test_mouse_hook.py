@@ -9,9 +9,11 @@ class Harness:
     def __init__(self) -> None:
         self.drags: list[tuple] = []
         self.downs: list[tuple[int, int]] = []
+        self.clicks: list[tuple[int, int, int]] = []
         self.listener = mh.MouseHookListener()
         self.listener.drag_finished.connect(lambda *a: self.drags.append(a))
         self.listener.pointer_down.connect(lambda x, y: self.downs.append((x, y)))
+        self.listener.multi_click.connect(lambda x, y, c: self.clicks.append((x, y, c)))
 
     def call(self, message: int, x: int, y: int, *, n_code: int = mh.HC_ACTION) -> None:
         info = mh.MSLLHOOKSTRUCT()
@@ -38,7 +40,7 @@ def test_drag_emits_after_threshold_and_min_duration(monkeypatch) -> None:
 
 
 def test_plain_click_does_not_trigger(monkeypatch) -> None:
-    fake_clock(monkeypatch, [10.0])
+    fake_clock(monkeypatch, [10.0, 10.05])
     h = Harness()
     h.call(mh.WM_LBUTTONDOWN, 50, 60)
     h.call(mh.WM_MOUSEMOVE, 52, 61)  # 仅抖动 2px
@@ -85,7 +87,7 @@ def test_buttons_emit_pointer_down_but_wheel_does_not() -> None:
 
 
 def test_wheel_during_press_does_not_dismiss_or_drag(monkeypatch) -> None:
-    fake_clock(monkeypatch, [10.0, 10.08])
+    fake_clock(monkeypatch, [10.0, 10.08, 10.09])
     h = Harness()
     h.call(mh.WM_LBUTTONDOWN, 10, 20)
     h.call(mh.WM_MOUSEWHEEL, 30, 30)
@@ -115,3 +117,105 @@ def test_threshold_is_five_pixels_in_any_direction(monkeypatch) -> None:
     h.call(mh.WM_MOUSEMOVE, 104, 100)  # 水平 4px 不达标
     h.call(mh.WM_LBUTTONUP, 104, 100)
     assert len(h.drags) == 1
+
+
+def test_double_and_triple_click_emit_multi_click(monkeypatch) -> None:
+    # down/up（第 1 次）→ down/up（第 2 次双击）→ down/up（第 3 次三击）
+    fake_clock(monkeypatch, [10.0, 10.06, 10.15, 10.22, 10.30, 10.36])
+    h = Harness()
+    h.call(mh.WM_LBUTTONDOWN, 100, 120)
+    h.call(mh.WM_LBUTTONUP, 100, 120)
+    assert h.clicks == []
+    assert h.drags == []
+    h.call(mh.WM_LBUTTONDOWN, 101, 121)
+    h.call(mh.WM_LBUTTONUP, 101, 121)
+    assert h.clicks == [(101, 121, 2)]
+    h.call(mh.WM_LBUTTONDOWN, 102, 121)
+    h.call(mh.WM_LBUTTONUP, 102, 121)
+    assert h.clicks == [(101, 121, 2), (102, 121, 3)]
+    assert h.drags == []
+
+
+def test_slow_or_far_clicks_are_not_multi_click(monkeypatch) -> None:
+    # 间隔超过 0.5 秒：不算双击
+    fake_clock(monkeypatch, [10.0, 10.06, 11.0, 11.06])
+    h = Harness()
+    h.call(mh.WM_LBUTTONDOWN, 100, 100)
+    h.call(mh.WM_LBUTTONUP, 100, 100)
+    h.call(mh.WM_LBUTTONDOWN, 100, 100)
+    h.call(mh.WM_LBUTTONUP, 100, 100)
+    assert h.clicks == []
+    # 间隔够短但位置相差超过 5px：不算双击
+    fake_clock(monkeypatch, [20.0, 20.05, 20.10, 20.16])
+    h2 = Harness()
+    h2.call(mh.WM_LBUTTONDOWN, 100, 100)
+    h2.call(mh.WM_LBUTTONUP, 100, 100)
+    h2.call(mh.WM_LBUTTONDOWN, 110, 100)
+    h2.call(mh.WM_LBUTTONUP, 110, 100)
+    assert h2.clicks == []
+
+
+def test_drag_resets_multi_click_sequence(monkeypatch) -> None:
+    # 第一次单击，随后拖选，再单击：不应拼成双击
+    fake_clock(monkeypatch, [1.0, 1.05, 1.10, 1.22, 1.30, 1.36])
+    h = Harness()
+    h.call(mh.WM_LBUTTONDOWN, 10, 10)
+    h.call(mh.WM_LBUTTONUP, 10, 10)
+    h.call(mh.WM_LBUTTONDOWN, 10, 10)
+    h.call(mh.WM_MOUSEMOVE, 40, 10)
+    h.call(mh.WM_LBUTTONUP, 40, 10)
+    assert len(h.drags) == 1
+    h.call(mh.WM_LBUTTONDOWN, 40, 10)
+    h.call(mh.WM_LBUTTONUP, 40, 10)
+    assert h.clicks == []
+
+
+def test_double_and_triple_click_emit_multi_click(monkeypatch) -> None:
+    # down/up（第 1 次）→ down/up（第 2 次双击）→ down/up（第 3 次三击）
+    fake_clock(monkeypatch, [10.0, 10.06, 10.15, 10.22, 10.30, 10.36])
+    h = Harness()
+    h.call(mh.WM_LBUTTONDOWN, 100, 120)
+    h.call(mh.WM_LBUTTONUP, 100, 120)
+    assert h.clicks == []
+    assert h.drags == []
+    h.call(mh.WM_LBUTTONDOWN, 101, 121)
+    h.call(mh.WM_LBUTTONUP, 101, 121)
+    assert h.clicks == [(101, 121, 2)]
+    h.call(mh.WM_LBUTTONDOWN, 102, 121)
+    h.call(mh.WM_LBUTTONUP, 102, 121)
+    assert h.clicks == [(101, 121, 2), (102, 121, 3)]
+    assert h.drags == []
+
+
+def test_slow_or_far_clicks_are_not_multi_click(monkeypatch) -> None:
+    # 间隔超过 0.5 秒：不算双击
+    fake_clock(monkeypatch, [10.0, 10.06, 11.0, 11.06])
+    h = Harness()
+    h.call(mh.WM_LBUTTONDOWN, 100, 100)
+    h.call(mh.WM_LBUTTONUP, 100, 100)
+    h.call(mh.WM_LBUTTONDOWN, 100, 100)
+    h.call(mh.WM_LBUTTONUP, 100, 100)
+    assert h.clicks == []
+    # 间隔够短但位置相差超过 5px：不算双击
+    fake_clock(monkeypatch, [20.0, 20.05, 20.10, 20.16])
+    h2 = Harness()
+    h2.call(mh.WM_LBUTTONDOWN, 100, 100)
+    h2.call(mh.WM_LBUTTONUP, 100, 100)
+    h2.call(mh.WM_LBUTTONDOWN, 110, 100)
+    h2.call(mh.WM_LBUTTONUP, 110, 100)
+    assert h2.clicks == []
+
+
+def test_drag_resets_multi_click_sequence(monkeypatch) -> None:
+    # 第一次单击，随后拖选，再单击：不应拼成双击
+    fake_clock(monkeypatch, [1.0, 1.05, 1.10, 1.22, 1.30, 1.36])
+    h = Harness()
+    h.call(mh.WM_LBUTTONDOWN, 10, 10)
+    h.call(mh.WM_LBUTTONUP, 10, 10)
+    h.call(mh.WM_LBUTTONDOWN, 10, 10)
+    h.call(mh.WM_MOUSEMOVE, 40, 10)
+    h.call(mh.WM_LBUTTONUP, 40, 10)
+    assert len(h.drags) == 1
+    h.call(mh.WM_LBUTTONDOWN, 40, 10)
+    h.call(mh.WM_LBUTTONUP, 40, 10)
+    assert h.clicks == []

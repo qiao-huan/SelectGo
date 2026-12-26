@@ -73,12 +73,16 @@ kernel32.GetCurrentThreadId.restype = wt.DWORD
 DRAG_THRESHOLD_PX = 5
 # 按下到抬起至少经历该时长才视为拖选（双击的两次点击间隔极短）
 MIN_DRAG_SECONDS = 0.055
+# 双击/三击检测：两次抬起间隔不超过该时长且位移不超过该距离，视为连续点击
+MULTI_CLICK_SECONDS = 0.5
+MULTI_CLICK_DISTANCE_PX = 5
 
 
 class MouseHookListener(QObject):
     """监听全局鼠标：拖选结束、任意按下（用于点击外部收起悬浮条）。"""
 
     drag_finished = Signal(int, int, int, int, int)  # start_x, start_y, end_x, end_y, duration_ms
+    multi_click = Signal(int, int, int)  # 双击/三击：x, y, click_count（2=双击选词，3=三击选段）
     pointer_down = Signal(int, int)  # 鼠标按键按下（左/右/中/X，不含滚轮）时的屏幕坐标
     hook_failed = Signal(str)
 
@@ -93,6 +97,7 @@ class MouseHookListener(QObject):
         # 仅 hook 线程访问
         self._down: Optional[tuple[int, int, float]] = None
         self._dragging = False
+        self._last_click: Optional[tuple[int, int, float, int]] = None
         self._last_error = ""
 
     # ------------------------------------------------------------------ 生命周期
@@ -173,7 +178,24 @@ class MouseHookListener(QObject):
                     if down is not None and was_dragging:
                         elapsed = time.monotonic() - down[2]
                         if elapsed >= MIN_DRAG_SECONDS:
+                            # 拖选会重置连续点击计数，避免拖选后紧接的单击被误判为双击
+                            self._last_click = None
                             self.drag_finished.emit(down[0], down[1], x, y, int(elapsed * 1000))
+                    elif down is not None:
+                        now = time.monotonic()
+                        count = 1
+                        last = self._last_click
+                        if last is not None:
+                            lx, ly, lt, lcount = last
+                            if (
+                                now - lt <= MULTI_CLICK_SECONDS
+                                and abs(x - lx) <= MULTI_CLICK_DISTANCE_PX
+                                and abs(y - ly) <= MULTI_CLICK_DISTANCE_PX
+                            ):
+                                count = min(3, lcount + 1)
+                        self._last_click = (x, y, now, count)
+                        if count >= 2:
+                            self.multi_click.emit(x, y, count)
                 elif w_param in (WM_RBUTTONDOWN, WM_MBUTTONDOWN, WM_XBUTTONDOWN):
                     # 仅鼠标按键按下才算“点击外部”；滚轮（WM_MOUSEWHEEL / WM_MOUSEHWHEEL）
                     # 不发射 pointer_down，避免在别处滚动页面时收起结果窗或按钮条。

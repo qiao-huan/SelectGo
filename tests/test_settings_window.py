@@ -856,3 +856,32 @@ def test_removed_sidebar_status_card_and_api_hint_text(win) -> None:
     win._selection_switch.setChecked(False)
     pump(20)
     assert win._hero_pill.text() == "○ 划词已暂停"
+
+
+def test_auto_update_toggle_and_about_update_button(win) -> None:
+    from selectgo.ui.settings_window import PAGE_ABOUT
+
+    win._go_page(PAGE_GENERAL)
+    assert win._auto_update_switch.isChecked() is True
+    win._auto_update_switch.setChecked(False)
+    pump(20)
+    assert win._dirty
+    assert win._save() is True
+    assert win._store.load().auto_update is False
+    assert win._collect_config().auto_update is False
+    win._populate(win._store.load())
+    assert win._auto_update_switch.isChecked() is False
+    assert not win._dirty
+
+    win._go_page(PAGE_ABOUT)
+    seen: list[bool] = []
+    win.update_check_requested.connect(lambda: seen.append(True))
+    assert win._update_btn.text() == "检查更新"
+    win._update_btn.click()
+    assert seen == [True]
+    win.set_update_status("发现新版本 v9.9.9，正在后台下载安装包…")
+    pump(20)
+    assert not win._update_status.isHidden()
+    assert "9.9.9" in win._update_status.text()
+    win.set_update_status("")
+    assert win._update_status.isHidden()
