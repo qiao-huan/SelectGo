@@ -153,6 +153,7 @@ class SettingsWindow(QWidget):
         self._prompt_counts: dict[str, QLabel] = {}
         self._loading = True
         self._dirty = False
+        self._api_editor_open = False
         self._test_gen = 0
         self._test_emitter: _TestEmitter | None = None
         self._test_thread: threading.Thread | None = None
@@ -364,6 +365,45 @@ class SettingsWindow(QWidget):
         sep.setObjectName("rowSep")
         sep.setFixedHeight(1)
         return sep
+
+    def _info_badge(self, tooltip: str, parent: QWidget) -> QLabel:
+        """小感叹号标志：鼠标悬停时显示解释文字，避免页面上堆放大段说明。"""
+        badge = QLabel("!", parent)
+        badge.setObjectName("infoBadge")
+        badge.setFixedSize(16, 16)
+        badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        badge.setToolTip(tooltip)
+        badge.setCursor(Qt.CursorShape.WhatsThisCursor)
+        return badge
+
+    def _title_row(self, title: str, info: str, parent: QWidget) -> QWidget:
+        """带小感叹号说明的标题行。"""
+        holder = QWidget(parent)
+        hl = QHBoxLayout(holder)
+        hl.setContentsMargins(0, 0, 0, 0)
+        hl.setSpacing(6)
+        label = QLabel(title, holder)
+        label.setObjectName("cardTitle")
+        hl.addWidget(label, 0, Qt.AlignmentFlag.AlignVCenter)
+        if info:
+            hl.addWidget(self._info_badge(info, holder), 0, Qt.AlignmentFlag.AlignVCenter)
+        hl.addStretch(1)
+        return holder
+
+    def _compact_row(self, title: str, info: str, control: QWidget, parent: QWidget) -> QWidget:
+        """只显示标题（+ 感叹号说明）与右侧控件的紧凑设置行。"""
+        row = QWidget(parent)
+        hl = QHBoxLayout(row)
+        hl.setContentsMargins(0, 10, 0, 10)
+        hl.setSpacing(8)
+        t = QLabel(title, row)
+        t.setObjectName("rowTitle")
+        hl.addWidget(t, 0, Qt.AlignmentFlag.AlignVCenter)
+        if info:
+            hl.addWidget(self._info_badge(info, row), 0, Qt.AlignmentFlag.AlignVCenter)
+        hl.addStretch(1)
+        hl.addWidget(control, 0, Qt.AlignmentFlag.AlignVCenter)
+        return row
 
     def _build_general_page(self) -> QWidget:
         page, layout = self._new_page("通用", "划词方式、启动行为与功能开关。")
@@ -610,8 +650,9 @@ class SettingsWindow(QWidget):
         ll.addWidget(self._api_list_host)
         layout.addWidget(list_card)
 
-        # ---------------- 编辑所选配置
+        # ---------------- 编辑配置（默认隐藏：点击列表中的「编辑」或「新增配置」才展开）
         conn_card, cl = self._new_card()
+        self._api_edit_card = conn_card
         edit_head = QHBoxLayout()
         edit_head.setSpacing(8)
         self._api_edit_title = QLabel("编辑配置", conn_card)
@@ -621,6 +662,12 @@ class SettingsWindow(QWidget):
         self._api_edit_badge.setObjectName("activeBadge")
         edit_head.addWidget(self._api_edit_badge)
         edit_head.addStretch(1)
+        self._api_edit_close_btn = QPushButton("完成", conn_card)
+        self._api_edit_close_btn.setObjectName("ghostButton")
+        self._api_edit_close_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._api_edit_close_btn.setToolTip("收起编辑区（修改会保留在上方列表里，记得保存并应用）")
+        self._api_edit_close_btn.clicked.connect(self._close_api_editor)
+        edit_head.addWidget(self._api_edit_close_btn)
         cl.addLayout(edit_head)
         edit_desc = QLabel(
             "兼容 DeepSeek、OpenAI、通义千问、智谱 GLM、Kimi、硅基流动、Ollama 等 Chat Completions 服务；"
@@ -748,6 +795,7 @@ class SettingsWindow(QWidget):
         test_row.addWidget(self._test_status, 1)
         test_row.addStretch(1)
         cl.addLayout(test_row)
+        conn_card.setVisible(False)
         layout.addWidget(conn_card)
 
         # ---------------- 功能分配
@@ -788,11 +836,6 @@ class SettingsWindow(QWidget):
                 assign_card,
             )
         )
-        al.addSpacing(2)
-        self._role_hint = QLabel("", assign_card)
-        self._role_hint.setObjectName("roleHint")
-        self._role_hint.setWordWrap(True)
-        al.addWidget(self._role_hint)
         layout.addWidget(assign_card)
         layout.addStretch(1)
         return page
@@ -822,7 +865,7 @@ class SettingsWindow(QWidget):
         for profile in self._api_profiles:
             row = QFrame(self._api_list_host)
             row.setObjectName("apiRow")
-            row.setProperty("selected", profile.id == self._selected_api_id)
+            row.setProperty("selected", self._api_editor_open and profile.id == self._selected_api_id)
             row.setProperty("active", profile.id == self._active_api_id)
             rl = QHBoxLayout(row)
             rl.setContentsMargins(12, 9, 8, 9)
@@ -923,22 +966,6 @@ class SettingsWindow(QWidget):
                     idx = 0
                 combo.setCurrentIndex(idx)
             self._role_api_ids[role] = str(combo.currentData() or "")
-        self._update_role_hints()
-
-    def _update_role_hints(self) -> None:
-        if not hasattr(self, "_role_hint"):
-            return
-        tr = self._profile_for_role(ROLE_TRANSLATE)
-        chat = self._profile_for_role(ROLE_CHAT)
-        if tr is None or chat is None:
-            self._role_hint.setText("")
-            return
-        same = tr.id == chat.id
-        self._role_hint.setText(
-            f"当前生效：学术翻译 → {tr.name}（{tr.model.strip() or '未填模型'}） · "
-            f"问一问 / 多轮问答 → {chat.name}（{chat.model.strip() or '未填模型'}）"
-            + ("；两者共用同一套配置。" if same else "；两者使用不同配置。")
-        )
 
     def _load_profile_into_editor(self, profile: ApiProfile | None = None) -> None:
         if profile is None:
@@ -976,12 +1003,41 @@ class SettingsWindow(QWidget):
         profile.model = self._model_edit.text().strip()
         profile.timeout = int(self._timeout_spin.value())
 
-    def _select_api_profile(self, profile_id: str) -> None:
+    def _open_api_editor(self, profile_id: str) -> None:
+        """展开「编辑配置」卡片并把指定配置载入编辑器。"""
         profile = self._profile_by_id(profile_id)
-        if profile is None or profile_id == self._selected_api_id:
+        if profile is None:
             return
+        if self._api_editor_open and self._selected_api_id and self._selected_api_id != profile_id:
+            self._sync_editor_to_profile()
+        self._api_editor_open = True
+        self._api_edit_card.setVisible(True)
         self._load_profile_into_editor(profile)
         self._refresh_api_rows()
+        QTimer.singleShot(0, self._scroll_to_api_editor)
+
+    def _scroll_to_api_editor(self) -> None:
+        try:
+            self._scrolls[PAGE_API].ensureWidgetVisible(self._api_edit_card, 20, 24)
+        except RuntimeError:
+            pass
+
+    def _close_api_editor(self) -> None:
+        self._sync_editor_to_profile()
+        self._api_editor_open = False
+        self._api_edit_card.setVisible(False)
+        self._api_edit_title.setText("编辑配置")
+        self._api_edit_badge.setVisible(False)
+        self._refresh_api_rows()
+
+    def _select_api_profile(self, profile_id: str) -> None:
+        profile = self._profile_by_id(profile_id)
+        if profile is None:
+            return
+        if profile_id == self._selected_api_id and self._api_editor_open:
+            self._scroll_to_api_editor()
+            return
+        self._open_api_editor(profile_id)
 
     def _add_api_profile(self) -> None:
         base = self._profile_by_id(self._selected_api_id) or self._profile_by_id(self._active_api_id)
@@ -997,12 +1053,16 @@ class SettingsWindow(QWidget):
             model=base.model if base is not None else "deepseek-chat",
             timeout=base.timeout if base is not None else 45,
         )
+        self._sync_editor_to_profile()
         self._api_profiles.append(profile)
+        self._api_editor_open = True
+        self._api_edit_card.setVisible(True)
         self._load_profile_into_editor(profile)
         self._refresh_api_rows()
         self._refresh_role_combos()
         self._mark_dirty()
         self._set_footer_status(f"已新增「{profile.name}」，填写后记得保存并应用。", "hint")
+        QTimer.singleShot(0, self._scroll_to_api_editor)
         QTimer.singleShot(0, self._focus_new_api_name)
 
     def _focus_new_api_name(self) -> None:
@@ -1028,6 +1088,9 @@ class SettingsWindow(QWidget):
         if self._selected_api_id == profile_id:
             self._selected_api_id = self._active_api_id
             self._load_profile_into_editor(self._profile_by_id(self._selected_api_id))
+            if not self._api_editor_open:
+                self._api_edit_title.setText("编辑配置")
+                self._api_edit_badge.setVisible(False)
         self._refresh_api_rows()
         self._refresh_role_combos()
         self._mark_dirty()
@@ -1038,7 +1101,13 @@ class SettingsWindow(QWidget):
         if profile is None or self._active_api_id == profile_id:
             return
         self._active_api_id = profile_id
+        if self._api_editor_open and self._selected_api_id != profile_id:
+            self._sync_editor_to_profile()
+        self._selected_api_id = profile_id
         self._load_profile_into_editor(profile)
+        if not self._api_editor_open:
+            self._api_edit_title.setText("编辑配置")
+            self._api_edit_badge.setVisible(False)
         self._refresh_api_rows()
         self._refresh_role_combos()
         self._mark_dirty()
@@ -1049,7 +1118,6 @@ class SettingsWindow(QWidget):
             return
         combo = self._translate_api_combo if role == ROLE_TRANSLATE else self._chat_api_combo
         self._role_api_ids[role] = str(combo.currentData() or "")
-        self._update_role_hints()
         self._refresh_api_rows()
         self._mark_dirty()
 
@@ -1151,49 +1219,35 @@ class SettingsWindow(QWidget):
     def _build_rules_page(self) -> QWidget:
         page, layout = self._new_page(
             "不翻译的单词",
-            "内置智能规则 + 自定义正则双重保护；可在顶部切换“屏蔽词方法”（占位符）或“标注法”（方括号 + 提示词规则）。",
+            "用内置规则与自定义正则保护不希望被翻译的词。",
         )
 
-        # ---------------- 保护方式切换：屏蔽词方法 / 标注法
+        # ---------------- 保护方式（把“保护方式”和“实现方式”合并成一个设置块，说明放进感叹号提示）
         method_card, ml = self._new_card()
-        self._card_header(
-            ml,
-            "保护方式",
-            "两种方式共用同一套内置智能规则、术语表与自定义正则，区别只在于把命中的词交给模型前如何处理。",
-            method_card,
-        )
         mrow = QWidget(method_card)
         mh = QHBoxLayout(mrow)
-        mh.setContentsMargins(0, 10, 0, 2)
-        mh.setSpacing(16)
-        mtexts = QVBoxLayout()
-        mtexts.setSpacing(3)
-        mt = QLabel("不翻译词的实现方式", mrow)
+        mh.setContentsMargins(0, 6, 0, 6)
+        mh.setSpacing(8)
+        mt = QLabel("保护方式", mrow)
         mt.setObjectName("rowTitle")
-        self._method_desc = QLabel("", mrow)
-        self._method_desc.setObjectName("rowDesc")
-        self._method_desc.setWordWrap(True)
-        mtexts.addWidget(mt)
-        mtexts.addWidget(self._method_desc)
-        mh.addLayout(mtexts, 1)
+        mh.addWidget(mt, 0, Qt.AlignmentFlag.AlignVCenter)
+        self._method_info = self._info_badge("", mrow)
+        mh.addWidget(self._method_info, 0, Qt.AlignmentFlag.AlignVCenter)
+        mh.addStretch(1)
         self._method_control = SegmentedControl(list(PROTECTION_METHODS), METHOD_MASK, mrow)
-        self._method_control.setToolTip("在“屏蔽词方法”（占位符）与“标注法”（方括号 + 提示词规则）之间切换")
         self._method_control.changed.connect(self._on_protection_method_changed)
         mh.addWidget(self._method_control, 0, Qt.AlignmentFlag.AlignVCenter)
         ml.addWidget(mrow)
-        self._method_note = QLabel("", method_card)
-        self._method_note.setObjectName("hint")
-        self._method_note.setWordWrap(True)
-        ml.addWidget(self._method_note)
         layout.addWidget(method_card)
 
         # ---------------- 内置智能规则 + 术语表
         smart_card, sl = self._new_card()
-        self._card_header(
-            sl,
-            "内置智能规则",
-            "针对英文论文与计算机体系结构文本的常见保留词；保存后对新请求立即生效。",
-            smart_card,
+        sl.addWidget(
+            self._title_row(
+                "内置智能规则",
+                "针对英文论文与计算机体系结构文本的常见保留词；保存后对新请求立即生效。",
+                smart_card,
+            )
         )
         sl.addSpacing(2)
 
@@ -1201,7 +1255,7 @@ class SettingsWindow(QWidget):
         self._smart_upper_switch.setToolTip("保护包含大写字母且非句首的单词")
         self._smart_upper_switch.toggled.connect(self._on_protection_toggled)
         sl.addWidget(
-            self._setting_row(
+            self._compact_row(
                 "大写词（非句首）",
                 "包含大写字母且不是句首单词的词保持原文，如 Intel、Xeon、CXL、TLB、GPT-5.2；"
                 "句首普通首字母大写的词（如 Modern）照常翻译。",
@@ -1215,7 +1269,7 @@ class SettingsWindow(QWidget):
         self._smart_hyphen_switch.setToolTip("保护包含连字符 '-' 的词")
         self._smart_hyphen_switch.toggled.connect(self._on_protection_toggled)
         sl.addWidget(
-            self._setting_row(
+            self._compact_row(
                 "含连字符的词",
                 "包含 '-' 的词保持原文，例如 out-of-order、fine-grained、state-of-the-art、CXL-3.0、GPT-5.2。",
                 self._smart_hyphen_switch,
@@ -1230,21 +1284,17 @@ class SettingsWindow(QWidget):
         gl.setSpacing(8)
 
         gh = QHBoxLayout()
-        gh.setSpacing(12)
-        gtexts = QVBoxLayout()
-        gtexts.setSpacing(3)
+        gh.setSpacing(8)
         gt = QLabel("固定术语表", gloss_host)
         gt.setObjectName("rowTitle")
-        gd = QLabel(
+        gh.addWidget(gt, 0, Qt.AlignmentFlag.AlignVCenter)
+        self._glossary_info = self._info_badge(
             "列表中的词保持原文；整词匹配、不区分大小写，中英文紧邻也能命中（如“使用LLM推理”）。"
             "可自由增删，每行、逗号或空格分隔均可。",
             gloss_host,
         )
-        gd.setObjectName("rowDesc")
-        gd.setWordWrap(True)
-        gtexts.addWidget(gt)
-        gtexts.addWidget(gd)
-        gh.addLayout(gtexts, 1)
+        gh.addWidget(self._glossary_info, 0, Qt.AlignmentFlag.AlignVCenter)
+        gh.addStretch(1)
         self._glossary_switch = ToggleSwitch(True)
         self._glossary_switch.setToolTip("启用 / 停用固定术语表")
         self._glossary_switch.toggled.connect(self._on_glossary_toggled)
@@ -1264,11 +1314,12 @@ class SettingsWindow(QWidget):
         gfoot = QHBoxLayout()
         gfoot.setSpacing(8)
         self._glossary_inflect_switch = ToggleSwitch(True, gloss_host)
-        self._glossary_inflect_switch.setToolTip("兼容常见词形变化")
+        self._glossary_inflect_switch.setToolTip("兼容常见词形变化（tokens、LLMs、prompting、decoding）")
         self._glossary_inflect_switch.toggled.connect(self._on_protection_toggled)
         gfoot.addWidget(self._glossary_inflect_switch)
-        inflect_label = QLabel("兼容常见词形变化（tokens、LLMs、prompting、decoding）", gloss_host)
+        inflect_label = QLabel("兼容常见词形变化", gloss_host)
         inflect_label.setObjectName("hint")
+        inflect_label.setToolTip("tokens、LLMs、prompting、decoding 等常见词形变化也能命中术语表")
         gfoot.addWidget(inflect_label)
         gfoot.addStretch(1)
         self._glossary_count = QLabel("0 个词", gloss_host)
@@ -1287,33 +1338,13 @@ class SettingsWindow(QWidget):
         layout.addWidget(smart_card)
 
         # ---------------- 自定义正则规则
-        custom_title = QLabel("自定义正则规则", page)
-        custom_title.setObjectName("cardTitle")
-        layout.addWidget(custom_title)
-        custom_desc = QLabel(
+        custom_info = (
             "用 Python 正则精确补充品牌名、版本号、模板变量等；所有启用的正则规则与上面的内置规则同时生效，"
-            "重叠或相邻的命中会合并为一个保护区间（例如 token-level 同时命中连字符与术语 token）。",
-            page,
-        )
-        custom_desc.setObjectName("cardDesc")
-        custom_desc.setWordWrap(True)
-        layout.addWidget(custom_desc)
-
-        note = QFrame(page)
-        note.setObjectName("softPanel")
-        nl = QHBoxLayout(note)
-        nl.setContentsMargins(13, 11, 14, 11)
-        nl.setSpacing(10)
-        nl.addWidget(self._icon_badge("shield", "#9DB5FF", 28), 0, Qt.AlignmentFlag.AlignTop)
-        note_text = QLabel(
+            "重叠或相邻的命中会合并为一个保护区间（例如 token-level 同时命中连字符与术语 token）。\n"
             "每条规则都是一个 Python 正则表达式，默认区分大小写；需要忽略大小写时在开头加 (?i)，"
-            r"例如 (?i)openai|deepseek。非法正则会标红并阻止保存；未填写表达式或停用的规则会被忽略。",
-            note,
+            "例如 (?i)openai|deepseek。非法正则会标红并阻止保存；未填写表达式或停用的规则会被忽略。"
         )
-        note_text.setObjectName("infoText")
-        note_text.setWordWrap(True)
-        nl.addWidget(note_text, 1)
-        layout.addWidget(note)
+        layout.addWidget(self._title_row("自定义正则规则", custom_info, page))
 
         self._rules_host = QWidget(page)
         self._rules_layout = QVBoxLayout(self._rules_host)
@@ -1333,10 +1364,12 @@ class SettingsWindow(QWidget):
 
         # ---------------- 即时预览
         preview_card, pl = self._new_card()
-        self._card_header(
-            pl,
-            "即时预览",
-            "下面这段示例只用于预览，不会被保存。修改内置规则、术语表或正则后，立刻看到实际发给模型的文本。",
+        pl.addWidget(
+            self._title_row(
+                "即时预览",
+                "下面这段示例只用于预览，不会被保存。修改内置规则、术语表或正则后，立刻看到实际发给模型的文本。",
+                preview_card,
+            )
         )
         pl.addSpacing(4)
         self._sample_edit = QLineEdit(DEFAULT_RULE_SAMPLE, preview_card)
@@ -1526,9 +1559,13 @@ class SettingsWindow(QWidget):
                 ROLE_CHAT: cfg.role_api_ids.get(ROLE_CHAT, ""),
             }
             self._selected_api_id = self._active_api_id
+            self._api_editor_open = False
+            self._api_edit_card.setVisible(False)
             self._refresh_api_rows()
             self._refresh_role_combos()
             self._load_profile_into_editor(self._profile_by_id(self._selected_api_id))
+            self._api_edit_title.setText("编辑配置")
+            self._api_edit_badge.setVisible(False)
 
             # 不翻译词：保护方式 + 内置智能规则 + 术语表
             prot = cfg.protection
@@ -1876,8 +1913,10 @@ class SettingsWindow(QWidget):
         if not hasattr(self, "_method_control"):
             return
         method = self._current_protection_method()
-        self._method_desc.setText(PROTECTION_METHOD_HINTS.get(method, ""))
-        self._method_note.setText(PROTECTION_METHOD_NOTES.get(method, ""))
+        hint = PROTECTION_METHOD_HINTS.get(method, "")
+        note = PROTECTION_METHOD_NOTES.get(method, "")
+        if hasattr(self, "_method_info"):
+            self._method_info.setToolTip(hint + ("\n\n" + note if note else ""))
         self._method_control.setToolTip(
             "当前：" + ("标注法（方括号 + 提示词规则）" if method == METHOD_ANNOTATE else "屏蔽词方法（占位符）")
             + "；点击另一项即可切换"
@@ -2104,10 +2143,9 @@ class SettingsWindow(QWidget):
             try:
                 normalize_chat_url(profile.base_url)
             except LLMError as exc:
-                self._select_api_profile(profile.id)
-                self._load_profile_into_editor(self._profile_by_id(profile.id))
-                self._refresh_api_rows()
+                self._open_api_editor(profile.id)
                 self._go_page(PAGE_API)
+                self._scroll_to_api_editor()
                 self._url_edit.setFocus(Qt.FocusReason.OtherFocusReason)
                 self._url_edit.selectAll()
                 label = f"配置「{profile.name}」" if len(cfg.api_profiles) > 1 else ""

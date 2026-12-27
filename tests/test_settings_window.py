@@ -487,10 +487,10 @@ def test_multi_api_profiles_crud_activation_and_role_assignment(win) -> None:
     pump(20)
     assert win._role_api_ids[ROLE_CHAT] == "default"
     assert win._role_api_ids[ROLE_TRANSLATE] == ""
-    hint = win._role_hint.text()
-    assert "两者使用不同配置" in hint
-    assert "学术翻译 → Kimi 问答" in hint
-    assert "问一问 / 多轮问答 → DeepSeek（默认）" in hint
+    # 页面不再显示“当前生效……”那行提示；配置关系仍可通过功能分配下拉框与保存结果确认
+    assert not hasattr(win, "_role_hint")
+    assert win._profile_for_role(ROLE_TRANSLATE).id == new.id
+    assert win._profile_for_role(ROLE_CHAT).id == "default"
 
     assert win._save() is True
     loaded = win._store.load()
@@ -565,28 +565,28 @@ def test_role_combos_follow_rename_and_activation(win) -> None:
     win._translate_api_combo.setCurrentIndex(win._translate_api_combo.findData(new_id))
     pump(20)
     assert win._role_api_ids[ROLE_TRANSLATE] == new_id
-    assert "两者使用不同配置" in win._role_hint.text()
+    assert not hasattr(win, "_role_hint")
 
-    # 改名后两个下拉与提示同步更新
+    # 改名后两个下拉同步更新
     win._api_name_edit.setText("Kimi 翻译")
     win._on_api_field_edited()
     assert "Kimi 翻译" in win._translate_api_combo.itemText(win._translate_api_combo.findData(new_id))
     assert "Kimi 翻译" in win._chat_api_combo.itemText(win._chat_api_combo.findData(new_id))
-    assert "学术翻译 → Kimi 翻译" in win._role_hint.text()
 
-    # 学术翻译改回“跟随当前启用”：两者都跟随默认配置 → 共用
+    # 学术翻译改回“跟随当前启用”：两者都跟随默认配置
     win._translate_api_combo.setCurrentIndex(0)
     pump(20)
     assert win._role_api_ids[ROLE_TRANSLATE] == ""
-    assert "两者共用同一套配置" in win._role_hint.text()
+    assert win._profile_for_role(ROLE_TRANSLATE).id == "default"
+    assert win._profile_for_role(ROLE_CHAT).id == "default"
 
     # 启用新配置后，跟随当前启用的学术翻译自动指向它（仍与默认的问答不同）
     win._chat_api_combo.setCurrentIndex(win._chat_api_combo.findData("default"))
     win._set_active_api(new_id)
     pump(20)
-    assert "两者使用不同配置" in win._role_hint.text()
-    assert "学术翻译 → Kimi 翻译" in win._role_hint.text()
-    assert win._selected_api_id == new_id  # 启用后编辑器切到该配置
+    assert win._profile_for_role(ROLE_TRANSLATE).id == new_id
+    assert win._profile_for_role(ROLE_CHAT).id == "default"
+    assert win._selected_api_id == new_id  # 编辑器之前已为该配置展开，保持选中
 
 
 def test_display_switches_persist_and_restore(win) -> None:
@@ -648,8 +648,10 @@ def test_protection_method_switch_updates_hints_preview_and_persists(win) -> Non
     win._go_page(PAGE_RULES)
     assert win._method_control.options() == [(METHOD_MASK, "屏蔽词方法"), (METHOD_ANNOTATE, "标注法")]
     assert win._method_control.value() == METHOD_MASK
-    assert "占位符" in win._method_desc.text()
-    assert "占位符规则" in win._method_note.text()
+    tip_mask = win._method_info.toolTip()
+    assert "占位符" in tip_mask
+    assert "占位符规则" in tip_mask
+    assert "最稳妥" in tip_mask
     preview_mask = win._preview_edit.toPlainText()
     assert "[[K0]]" in preview_mask and "[out-of-order]" not in preview_mask
     assert "命中 10 处" in win._preview_caption.text()
@@ -661,9 +663,10 @@ def test_protection_method_switch_updates_hints_preview_and_persists(win) -> Non
     assert win._method_control.button(METHOD_ANNOTATE).isChecked()
     assert not win._method_control.button(METHOD_MASK).isChecked()
     assert win._dirty
-    assert "方括号" in win._method_desc.text()
-    assert "【标注规则 · 最高优先级】" in win._method_note.text()
-    assert ANNOTATION_GUARD in win._method_note.text()
+    tip_ann = win._method_info.toolTip()
+    assert "方括号" in tip_ann
+    assert "【标注规则 · 最高优先级】" in tip_ann
+    assert ANNOTATION_GUARD in tip_ann
     preview_ann = win._preview_edit.toPlainText()
     assert "[out-of-order]" in preview_ann and "[LLM]" in preview_ann and "[[K" not in preview_ann
     assert "已标注 10 处" in win._preview_caption.text()
@@ -885,3 +888,81 @@ def test_auto_update_toggle_and_about_update_button(win) -> None:
     assert "9.9.9" in win._update_status.text()
     win.set_update_status("")
     assert win._update_status.isHidden()
+
+
+def test_api_edit_card_hidden_until_edit_or_add(win) -> None:
+    from selectgo.ui.settings_window import PAGE_API
+
+    win._go_page(PAGE_API)
+    pump(20)
+    # 默认不展示“编辑配置”卡片，只看到配置列表与功能分配
+    assert win._api_edit_card.isHidden()
+    assert not win._api_editor_open
+    assert win._api_edit_title.text() == "编辑配置"
+    assert win._api_edit_badge.isHidden()
+
+    # 点「编辑」才展开编辑区并载入对应配置
+    win._api_rows["default"]["edit"].click()
+    pump(30)
+    assert not win._api_edit_card.isHidden()
+    assert win._api_editor_open
+    assert win._selected_api_id == "default"
+    assert "DeepSeek（默认）" in win._api_edit_title.text()
+    assert win._api_rows["default"]["row"].property("selected") is True
+
+    # 点「完成」收起编辑区，修改保留在列表里
+    win._api_name_edit.setText("改名后的配置")
+    win._on_api_field_edited()
+    win._api_edit_close_btn.click()
+    pump(20)
+    assert win._api_edit_card.isHidden()
+    assert not win._api_editor_open
+    assert win._api_rows["default"]["name"].text() == "改名后的配置"
+    assert win._api_rows["default"]["row"].property("selected") is False
+
+    # 点「新增配置」也会展开编辑区并聚焦新配置名称
+    win._add_api_btn.click()
+    pump(30)
+    assert not win._api_edit_card.isHidden()
+    assert win._api_editor_open
+    assert win._selected_api_id == win._api_profiles[-1].id
+    assert win._api_name_edit.text() == "新配置 1"
+
+    # 未展开编辑区时切换启用不会强行打开编辑卡片
+    win._api_edit_close_btn.click()
+    pump(20)
+    assert win._api_edit_card.isHidden()
+    win._set_active_api(win._api_profiles[-1].id)
+    pump(20)
+    assert win._api_edit_card.isHidden()
+    assert not win._api_editor_open
+
+
+def test_rules_page_uses_info_badges_instead_of_long_texts(win) -> None:
+    from PySide6.QtWidgets import QLabel
+    from selectgo.ui.settings_window import PAGE_RULES
+
+    win._go_page(PAGE_RULES)
+    pump(20)
+    texts = [lbl.text() for lbl in win.findChildren(QLabel)]
+    joined = "\n".join(texts)
+    # 原来的大段说明文字不再直接显示在页面上
+    assert "两种方式共用同一套内置智能规则" not in joined
+    assert "不翻译词的实现方式" not in joined
+    assert "针对英文论文与计算机体系结构文本" not in joined
+    assert "包含大写字母且不是句首单词" not in joined
+    assert "用 Python 正则精确补充" not in joined
+    assert "下面这段示例只用于预览" not in joined
+    # 说明文字挪到感叹号图标的悬停提示中
+    assert win._method_info.objectName() == "infoBadge"
+    assert win._method_info.text() == "!"
+    assert "屏蔽词方法" in win._method_info.toolTip() or "占位符" in win._method_info.toolTip()
+    badges = [lbl for lbl in win.findChildren(QLabel) if lbl.objectName() == "infoBadge"]
+    assert len(badges) >= 5
+    all_tips = "\n".join(b.toolTip() for b in badges)
+    assert "包含大写字母且不是句首单词" in all_tips
+    assert "默认区分大小写" in all_tips
+    assert "下面这段示例只用于预览" in all_tips
+    assert "固定术语表" in all_tips or "中英文紧邻" in all_tips
+    # “保护方式”只出现一次（与实现方式合并）
+    assert texts.count("保护方式") == 1

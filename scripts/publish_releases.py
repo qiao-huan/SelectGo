@@ -35,6 +35,7 @@ VERSIONS = [
     "v2.0.0",
     "v2.1.0",
     "v2.1.1",
+    "v2.1.2",
 ]
 DEFAULT_REPO = "qiao-huan/SelectGo"
 

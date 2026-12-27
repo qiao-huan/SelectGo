@@ -1734,3 +1734,20 @@ def test_controller_auto_update_check_download_and_install_flow(server, qapp, tm
         assert ctrl._pending_update is None
     finally:
         ctrl.shutdown()
+
+
+def test_result_window_reading_font_uses_times_new_roman_and_yahei(qapp) -> None:
+    rw = ResultWindow()
+    try:
+        font = rw._browser.font()
+        families = list(font.families())
+        assert families[0] == "Times New Roman"
+        assert "Microsoft YaHei" in families
+        assert font.pixelSize() == 16
+        doc_families = list(rw._browser.document().defaultFont().families())
+        assert doc_families[0] == "Times New Roman"
+        assert "Microsoft YaHei" in doc_families
+        qss = rw.styleSheet()
+        assert '"Times New Roman", "Microsoft YaHei"' in qss
+    finally:
+        rw.dismiss(immediate=True)

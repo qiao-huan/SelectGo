@@ -59,7 +59,7 @@ from ..formatting import (
 from ..masking import RestoreResult
 from ..win import winutil
 from . import icons
-from .theme import DANGER, MUTED, SUCCESS, WARNING, ui_font
+from .theme import DANGER, MUTED, SUCCESS, WARNING, reading_font, ui_font
 from .widgets import Spinner
 
 RESULT_QSS = """
@@ -110,7 +110,7 @@ QTextBrowser#resultText {
     background: transparent;
     border: none;
     color: #E9EDF6;
-    font-family: "Microsoft YaHei UI", "Microsoft YaHei", "Segoe UI";
+    font-family: "Times New Roman", "Microsoft YaHei", "Segoe UI";
     font-size: 16px;
     padding: 0px 3px 2px 10px;
     selection-background-color: #4C63D9;
@@ -134,7 +134,7 @@ QLabel#sourceCaption {
 }
 QLabel#sourceText {
     color: #C3CDE0;
-    font-family: "Microsoft YaHei UI", "Microsoft YaHei", "Segoe UI";
+    font-family: "Times New Roman", "Microsoft YaHei", "Segoe UI";
     font-size: 14px;
 }
 QTextBrowser#resultText QScrollBar:vertical {
@@ -579,7 +579,8 @@ class ResultWindow(QWidget):
         self._browser.setOpenExternalLinks(False)
         self._browser.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self._browser.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
-        self._browser.setFont(ui_font(16, 400))
+        self._browser.setFont(reading_font(16, 400))
+        self._browser.document().setDefaultFont(reading_font(16, 400))
         self._browser.document().setDocumentMargin(2.0)
         self._browser.document().setDefaultStyleSheet(BROWSER_DOC_CSS)
         self._browser.verticalScrollBar().setStyleSheet(
@@ -966,7 +967,7 @@ class ResultWindow(QWidget):
             self._stream_cursor.movePosition(QTextCursor.MoveOperation.End)
             fmt = QTextCharFormat()
             fmt.setForeground(QColor("#E9EDF6"))
-            fmt.setFont(ui_font(16, 400))
+            fmt.setFont(reading_font(16, 400))
             self._stream_fmt = fmt
             self._stream_cursor.insertText(piece, fmt)
         else:

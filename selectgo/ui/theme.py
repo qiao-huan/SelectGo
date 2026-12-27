@@ -65,6 +65,24 @@ def ui_font(px: int = 13, weight: int = 400, *, mono: bool = False) -> QFont:
     return font
 
 
+READING_FONT_FAMILIES = ["Times New Roman", "Microsoft YaHei", "Segoe UI"]
+
+
+def reading_font(px: int = 16, weight: int = 400) -> QFont:
+    """结果窗阅读字体：西文优先 Times New Roman，中文回退微软雅黑。"""
+    font = QFont()
+    try:
+        font.setFamilies(list(READING_FONT_FAMILIES))
+    except Exception:
+        font = QFont("Times New Roman")
+    font.setPixelSize(px)
+    try:
+        font.setWeight(QFont.Weight(weight))
+    except Exception:
+        font.setBold(weight >= 600)
+    return font
+
+
 def rgba(hex_color: str, alpha: int) -> QColor:
     color = QColor(hex_color)
     color.setAlpha(max(0, min(255, alpha)))
@@ -286,6 +304,14 @@ QLabel#fieldLabel {{
 QLabel#hint {{
     font-size: 12px;
     color: {FAINT};
+}}
+QLabel#infoBadge {{
+    background: #1B2231;
+    color: #9DB1FF;
+    border: 1px solid #32405C;
+    border-radius: 8px;
+    font-size: 11px;
+    font-weight: 700;
 }}
 QLabel#muted {{
     color: {MUTED};
